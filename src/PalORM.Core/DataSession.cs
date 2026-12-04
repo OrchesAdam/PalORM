@@ -1974,13 +1974,15 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private static string FormatSqlWithParameters(FormattableString sql)
         => FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
 
-    /// <summary>FormattableString → DbParameter 绑定。</summary>
-    private static void BindFormattableParameters(DbCommand cmd, FormattableString sql)
+    /// <summary>FormattableString → DbParameter 绑定。
+    /// <para><paramref name="baseIndex"/>：参数名起始偏移——写路径守卫在既有 SET/主键参数之后
+    /// 追加绑定（<c>@p{baseIndex}..</c>），与格式化时的 baseIndex 保持同一口径。</para></summary>
+    private static void BindFormattableParameters(DbCommand cmd, FormattableString sql, int baseIndex = 0)
     {
         for (int i = 0; i < sql.ArgumentCount; i++)
         {
             object? value = sql.GetArgument(i);
-            DbParameter param = TProvider.CreateParameter(ParameterNameCache.GetName(i), value);
+            DbParameter param = TProvider.CreateParameter(ParameterNameCache.GetName(baseIndex + i), value);
             cmd.Parameters.Add(param);
         }
     }

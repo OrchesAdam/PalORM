@@ -986,11 +986,33 @@ public sealed partial class DataSession<TProvider>
         return UpdateCoreAsync(entity, null, ct);
     }
 
+    /// <summary>更新实体（调用方条件写守卫）。生成的 UPDATE 恒以主键（+并发版本）匹配；
+    /// <paramref name="writeGuard"/> 以 <c>AND (&lt;guard&gt;)</c> 追加到 WHERE 尾部，参数在
+    /// SET/主键参数之后按偏移绑定——调用方可用它把归属/软删状态/字符串并发戳等**非注解**
+    /// 谓词并入同一条写命令，受影响行数 0 即表示目标不满足守卫（由调用方决定 fail-closed 语义）。
+    /// <para>守卫形态与 <see cref="QueryBuilder{T}.Where(FormattableString)"/> 同一参数化规则：
+    /// 值只进 <c>@pN</c> 占位，绝不拼接文本；守卫存在时不走命令复用槽（SQL 文本随守卫形状变化）。</para>
+    /// <para>与 [ConcurrencyCheck] 组合时 0 行仍按并发冲突抛 <see cref="ConcurrencyConflictException"/>。</para></summary>
+    public ValueTask<int> UpdateAsync<T>(T entity, FormattableString writeGuard, CancellationToken ct = default)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        ArgumentNullException.ThrowIfNull(writeGuard);
+        if (string.IsNullOrWhiteSpace(writeGuard.Format))
+            throw new ArgumentException(
+                "The write guard must not be empty or whitespace; an empty guard produces invalid SQL.",
+                nameof(writeGuard));
+        if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
+            _operationState.PrewarmCurrentOperationOwner();
+        return UpdateCoreAsync(entity, null, ct, writeGuard: writeGuard);
+    }
+
     private async ValueTask<int> UpdateCoreAsync<T>(
         T entity,
         object? operationOwner,
         CancellationToken ct,
-        List<DeferredVersionIncrement>? deferredVersionIncrements = null) where T : class, new()
+        List<DeferredVersionIncrement>? deferredVersionIncrements = null,
+        FormattableString? writeGuard = null) where T : class, new()
     {
         using SessionOperationState.SessionOperationLease operation =
             EnterOperation(operationOwner);
@@ -1008,6 +1030,22 @@ public sealed partial class DataSession<TProvider>
         // 跨租户主键的更新命中 0 行（并发实体表现为 ConcurrencyConflictException，失败关闭）
         if (HasTenantFilter(info.Features))
             updateSql = GetUpdateWithTenantSqlFast<T>(updateSql);
+
+        if (writeGuard is not null)
+        {
+            // 守卫路径：SQL 文本随守卫变化，不参与命令复用槽。
+            // 绑定顺序 = SET/主键（@p0..@pK）→ 守卫（@p(K+1)..）→ 默认过滤（@__tenant0 命名参数）。
+            await using DbCommand guardedCmd = CreateCommand(activeTransaction);
+            guardedCmd.CommandTimeout = _commandTimeoutSeconds;
+            plan.BindUpdate(guardedCmd, entity);
+            int guardBase = guardedCmd.Parameters.Count;
+            guardedCmd.CommandText = AppendWriteGuard(updateSql, writeGuard, guardBase);
+            BindFormattableParameters(guardedCmd, writeGuard, guardBase);
+            BindDefaultFilterParameters(guardedCmd, info.Features);
+
+            int guardedRows = await ExecuteWriteRowsAsync(guardedCmd, activeTransaction, ct).ConfigureAwait(false);
+            return ApplyUpdateOutcome(plan, entity, guardedRows, deferredVersionIncrements);
+        }
 
         // PL-2：命令/参数复用路径。未晋升（前两次、租户实体或旧模型程序集）时返回 null，
         // 走下方新建路径——命令随操作释放，不泄漏。
@@ -1031,8 +1069,35 @@ public sealed partial class DataSession<TProvider>
         return ApplyUpdateOutcome(plan, entity, affectedRows, deferredVersionIncrements);
     }
 
+    // S2077 报备：守卫先经 FormattableSqlFormatter 格式化为「受控 SQL 文本 + @pN 占位符」
+    // （裸 @pN 与空守卫在公开入口已拒绝），拼接成分不含任何调用方值文本。
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
+        Justification = "Guard values are bound as @pN parameters; only generated SQL text and placeholder names are concatenated.")]
+    private static string AppendWriteGuard(string sql, FormattableString guard, int guardBase)
+        => sql + " AND (" + FormattableSqlFormatter.FormatCached(
+            guard.Format, guardBase, guard.ArgumentCount, TProvider.Dialect) + ")";
+
     /// <summary>按主键删除。[SoftDelete] 实体执行 UPDATE deleted_at，否则物理 DELETE。</summary>
-    public async ValueTask<int> DeleteAsync<T>(object key, CancellationToken ct = default)
+    public ValueTask<int> DeleteAsync<T>(object key, CancellationToken ct = default)
+        where T : class, new()
+        => DeleteCoreAsync<T>(key, null, ct);
+
+    /// <summary>按主键删除（调用方条件写守卫）。守卫以 <c>AND (&lt;guard&gt;)</c> 追加到
+    /// 生成 SQL 的 WHERE 尾部（软删 UPDATE 与物理 DELETE 同口径），参数在主键参数之后按偏移
+    /// 绑定；返回受影响行数，0 = 目标不满足守卫（不抛异常，由调用方决定 fail-closed 语义）。
+    /// <para>守卫存在时不走命令复用槽。</para></summary>
+    public ValueTask<int> DeleteAsync<T>(object key, FormattableString writeGuard, CancellationToken ct = default)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(writeGuard);
+        if (string.IsNullOrWhiteSpace(writeGuard.Format))
+            throw new ArgumentException(
+                "The write guard must not be empty or whitespace; an empty guard produces invalid SQL.",
+                nameof(writeGuard));
+        return DeleteCoreAsync<T>(key, writeGuard, ct);
+    }
+
+    private async ValueTask<int> DeleteCoreAsync<T>(object key, FormattableString? writeGuard, CancellationToken ct)
         where T : class, new()
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -1052,7 +1117,8 @@ public sealed partial class DataSession<TProvider>
             // AND deleted_at IS NULL：与 BulkDeleteAsync 幂等语义对齐——重复删除不刷新时间戳且返回 0
             // G4（五轮微项包）：全句走 2 槽静态缓存（含租户两形态），见 GetSoftDeleteUpdateSqlFast
             string softDeleteSql = GetSoftDeleteUpdateSqlFast<T>(deleteInfo);
-            if (!HasTenantFilter(deleteInfo.Features)
+            if (writeGuard is null
+                && !HasTenantFilter(deleteInfo.Features)
                 && TryAcquireSoftDeleteCommand<T>(
                     softDeleteSql, key, deletePlan, deleteInfo, deleteTransaction, out bool prepareSoftDelete) is { } reusedSoftDelete)
             {
@@ -1060,29 +1126,40 @@ public sealed partial class DataSession<TProvider>
                 return await ExecuteWriteRowsAsync(reusedSoftDelete, deleteTransaction, ct).ConfigureAwait(false);
             }
             await using DbCommand cmd = CreateCommand(deleteTransaction);
-            cmd.CommandText = softDeleteSql;
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindGeneratedKeyParameter<T>(deleteInfo, cmd, key);
+            if (writeGuard is not null)
+            {
+                int guardBase = cmd.Parameters.Count;
+                cmd.CommandText = AppendWriteGuard(softDeleteSql, writeGuard, guardBase);
+                BindFormattableParameters(cmd, writeGuard, guardBase);
+            }
+            else
+            {
+                cmd.CommandText = softDeleteSql;
+            }
             BindDefaultFilterParameters(cmd, deleteInfo.Features);
             return await ExecuteWriteRowsAsync(cmd, deleteTransaction, ct).ConfigureAwait(false);
         }
 
-        return await DeletePhysicalAsync<T>(key, deleteInfo, deletePlan, sqls, deleteTransaction, ct)
+        return await DeletePhysicalAsync<T>(key, deleteInfo, deletePlan, sqls, deleteTransaction, ct, writeGuard)
             .ConfigureAwait(false);
     }
 
-    /// <summary>物理删除单行（<see cref="DeleteAsync"/> 的非软删分支与 <see cref="HardDeleteAsync"/>
-    /// 共用，单一定义点）。R3（2026-10-12）：接 PL-2 复用槽（GetByKey 同型）——租户形态不进槽。</summary>
+    /// <summary>物理删除单行（<see cref="DeleteAsync{T}(object, CancellationToken)"/> 的非软删分支与
+    /// <see cref="HardDeleteAsync"/> 共用，单一定义点）。R3（2026-10-12）：接 PL-2 复用槽（GetByKey 同型）——
+    /// 租户形态不进槽；守卫路径同样不进槽（SQL 文本随守卫变化）。</summary>
     private async ValueTask<int> DeletePhysicalAsync<T>(
         object key, EntityRuntimeInfo info, CrudPlan plan, CommandSqlSet sqls,
-        DbTransaction? activeTransaction, CancellationToken ct)
+        DbTransaction? activeTransaction, CancellationToken ct, FormattableString? writeGuard = null)
         where T : class, new()
     {
         bool hasTenant = HasTenantFilter(info.Features);
         string commandText = hasTenant
             ? GetDeleteWithTenantSqlFast<T>(sqls.Delete)
             : sqls.Delete;
-        if (!hasTenant
+        if (writeGuard is null
+            && !hasTenant
             && TryAcquireDeleteCommand<T>(
                 commandText, key, plan, info, activeTransaction, out bool prepareDelete) is { } reusedDelete)
         {
@@ -1091,10 +1168,19 @@ public sealed partial class DataSession<TProvider>
         }
 
         await using DbCommand delCmd = CreateCommand(activeTransaction);
-        // M1（v5.6.0）：带租户后缀的 DELETE per-(Type, Dialect) 缓存
-        delCmd.CommandText = commandText;
+        // M1（v5.6.0）：带租户后缀的 DELETE per-(Type, Dialect) 缓存；守卫形态不进缓存
         delCmd.CommandTimeout = _commandTimeoutSeconds;
         BindGeneratedKeyParameter<T>(info, delCmd, key);
+        if (writeGuard is not null)
+        {
+            int guardBase = delCmd.Parameters.Count;
+            delCmd.CommandText = AppendWriteGuard(commandText, writeGuard, guardBase);
+            BindFormattableParameters(delCmd, writeGuard, guardBase);
+        }
+        else
+        {
+            delCmd.CommandText = commandText;
+        }
         BindDefaultFilterParameters(delCmd, info.Features);
         return await ExecuteWriteRowsAsync(delCmd, activeTransaction, ct).ConfigureAwait(false);
     }

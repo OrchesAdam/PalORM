@@ -8,7 +8,7 @@ namespace PalORM;
 public sealed partial class DataSession<TProvider>
 {
     /// <summary>按列子集更新实体——只把指定属性写入 SET，未选中的列保持数据库当前值。
-    /// <para><b>为什么需要</b>：默认 <see cref="UpdateAsync{T}"/> 固定 SET 全部可更新列；
+    /// <para><b>为什么需要</b>：默认 <see cref="UpdateAsync{T}(T, CancellationToken)"/> 固定 SET 全部可更新列；
     /// 宽表（几十列、含大文本/二进制）只改一两列时，整行 SET 会放大网络负载与服务端写放大。
     /// 本 API 复用生成器的 <c>BindUpdate</c> 完成值转换（转换器/OwnedJson/枚举存储形态均同源），
     /// 再裁掉未选中的 SET 参数并重编号——SQL 只引用被改列，未选参数不会发送。</para>
