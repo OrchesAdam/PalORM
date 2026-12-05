@@ -21,7 +21,7 @@ public sealed class PoolResetCompletenessTests
     [
         "_ignoreFilters", "_tenantId", "_tenantScopeEntry", "_isolationLevel",
         "_options", "_resilience", "_commandTimeoutSeconds",
-        "_lastMigrationResult",
+        "_lastMigrationResult", "_managedLease",
     ];
 
     /// <summary>跨租期保留的字段（含理由）：
@@ -95,6 +95,10 @@ public sealed class PoolResetCompletenessTests
         // 跨租期保留（M4.6：物化容量启发是"上次行数"近似量，不随租期复位；
         // 2026-11-01 惰性晋升的内联单槽与字典同源，保留理由相同且行数有 4096 上界）
         "_materializedCapacity", "_materializedType", "_materializedCount",
+        // 跨租期保留（P1 受管会话标记，OrchesAdam/CrestCreates#197）：只有
+        // AttachManaged 构造的新实例在构造期置 true——受管会话永不入池，池化实例恒 false，
+        // 无复位语句可写；保留取值即"池化宿主上恒 false"这一事实。
+        "_managedBorrowedTransaction",
     ];
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S3011",

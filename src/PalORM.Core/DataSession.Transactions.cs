@@ -78,6 +78,8 @@ public sealed partial class DataSession<TProvider>
         object? operationOwner,
         CancellationToken ct)
     {
+        // P1（#197）：受管会话的提交权在调用方——自开/嵌套事务（含 WithTransaction 族）一律拒绝
+        EnsureNotManaged(nameof(BeginTransactionAsync));
         using SessionOperationState.SessionOperationLease operation =
             EnterOperation(operationOwner);
         if (GetActiveTransaction() is not null)
