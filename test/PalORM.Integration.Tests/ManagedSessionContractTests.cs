@@ -238,6 +238,56 @@ public sealed class ManagedSessionContractTests
     [Test]
     [Property("Category", "ExternalDatabase")]
     [NotInParallel("ExtBulkTable")]
+    public async Task AttachManaged_PreCompletedTransaction_NeverSilentlyAutocommits()
+    {
+        NpgsqlConnection owner = await OpenOwnerAsync();
+        try
+        {
+            await ExecuteOnAsync(owner, null,
+                $"DROP TABLE IF EXISTS managed_session_rows; CREATE TABLE managed_session_rows (id BIGINT PRIMARY KEY, name TEXT NOT NULL)");
+
+            // 已完成（提交后未 Dispose）的事务：Attach 契约只校验「事务对象存活」。两种驱动
+            // 形态都必须是 fail-closed，任何一条都不得静默落到自动提交（docs/API参考.md
+            // 「受管会话」已把该边界显式声明；审查 P1-3 采用「文档声明 + 用例」口径）。
+            NpgsqlTransaction completed = await owner.BeginTransactionAsync();
+            await completed.CommitAsync();
+
+            if (completed.Connection is null)
+            {
+                // 形态 B：驱动把完成态事务报告为已失效——Attach 以 ArgumentException 拒绝
+                await Assert.That(() =>
+                        DataSession<PostgreSqlProvider>.AttachManaged(owner, completed, PgOptions()))
+                    .Throws<ArgumentException>();
+            }
+            else
+            {
+                // 形态 A（Npgsql 当前行为）：Attach 接受，之后每条命令确定性失败
+                await using DataSession<PostgreSqlProvider> session =
+                    DataSession<PostgreSqlProvider>.AttachManaged(owner, completed, PgOptions());
+                await Assert.That(session.IsManagedSession).IsTrue();
+                await Assert.That(async () =>
+                        await session.ExecuteAsync(
+                            $"INSERT INTO managed_session_rows (id, name) VALUES ({50L}, {"pre-completed"})"))
+                    .Throws<InvalidOperationException>();
+                await Assert.That(async () => await session.ExecuteAsync($"SELECT 1"))
+                    .Throws<InvalidOperationException>();
+            }
+
+            await completed.DisposeAsync();
+            // 无论哪种形态，写入都不得发生（自动提交逃生路径不存在）
+            await Assert.That(await CountRowsAsync(50)).IsEqualTo(0L);
+        }
+        finally
+        {
+            await using var cleanup = await DataSession<PostgreSqlProvider>.CreateAsync(PgOptions());
+            await cleanup.ExecuteAsync($"DROP TABLE IF EXISTS managed_session_rows");
+            await owner.DisposeAsync();
+        }
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    [NotInParallel("ExtBulkTable")]
     public async Task AttachManaged_RejectsInvalidBorrowInputs()
     {
         await using var owner = await OpenOwnerAsync();
@@ -363,6 +413,29 @@ public sealed class ManagedSessionContractTests
         int attempts = 0;
         NpgsqlException? thrown = await Assert.ThrowsAsync<NpgsqlException>(async () =>
             await session.ExecuteWithResilience<int>(_ =>
+            {
+                attempts++;
+                throw new NpgsqlException("transient lookalike", new IOException("socket"));
+            }));
+        await Assert.That(thrown).IsNotNull();
+        await Assert.That(attempts).IsEqualTo(1);
+    }
+
+    [Test]
+    [Property("Category", "ExternalDatabase")]
+    [NotInParallel("ExtBulkTable")]
+    public async Task Managed_ExecuteWithResilience_NonGeneric_SingleAttempt()
+    {
+        await using var owner = await OpenOwnerAsync();
+        await using NpgsqlTransaction tran = await owner.BeginTransactionAsync();
+        await using DataSession<PostgreSqlProvider> session =
+            DataSession<PostgreSqlProvider>.AttachManaged(owner, tran, PgOptions());
+
+        // 非泛型重载的受管分支同样单次执行（审查 P1-4：此前只有泛型重载被覆盖）——
+        // 借入事务内的部分执行不可安全重放，瞬时形状也不得进入重试。
+        int attempts = 0;
+        NpgsqlException? thrown = await Assert.ThrowsAsync<NpgsqlException>(async () =>
+            await session.ExecuteWithResilience(_ =>
             {
                 attempts++;
                 throw new NpgsqlException("transient lookalike", new IOException("socket"));
