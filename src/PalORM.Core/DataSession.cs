@@ -557,6 +557,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 仍走静默清理（手动 begin→commit→继续使用是正常流程）。</para></summary>
     public DataSession<TProvider> UseTransaction(DbTransaction? tran)
     {
+        // P1（#197）：受管会话的事务是借入的固定实例——重绑/清场都会让后续写在借入连接上
+        // 静默脱离调用方事务（包括 UseTransaction(null) 的"回归自动提交"）
+        EnsureNotManaged(nameof(UseTransaction));
         // ITM-606: 先查 disposed——tran.Connection == null 时下方 ReferenceEquals 永远 false，
         // 会遮蔽 SessionOperationState.UseTransaction 中"Cannot use a disposed transaction"的精确消息。
         if (tran is not null && !SessionOperationState.IsTransactionAlive(tran))
@@ -728,11 +731,27 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 失败计数共享同一实例，若需跨会话共享请设 <see cref="DbOptions.CircuitBreakerScope"/> 为
     /// <see cref="CircuitBreakerScope.Process"/>。</para></summary>
     public async ValueTask<T> ExecuteWithResilience<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct = default)
-        => await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        // P1（#197）：受管会话的语句不能安全重放（借入事务内的部分执行无法回滚到语句前状态）——
+        // 单次执行、失败立即透传，不经重试/熔断/总预算包裹
+        if (_managedLease is not null)
+            return await operation(ct).ConfigureAwait(false);
+        return await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    }
 
     /// <summary>使用会话级弹性策略执行操作（无返回值）。</summary>
     public async ValueTask ExecuteWithResilience(Func<CancellationToken, Task> operation, CancellationToken ct = default)
-        => await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        // P1（#197）：同泛型重载——受管模式单次执行
+        if (_managedLease is not null)
+        {
+            await operation(ct).ConfigureAwait(false);
+            return;
+        }
+        await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    }
 
     private void UpdateResilience(DbOptions options)
     {
@@ -870,6 +889,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         Volatile.Write(ref _resilience, _poolBaseResilience!);
         _operationState.DiscardPostCommitBackfills();
         _operationState.DefersPostCommitActions = false;
+        // 受管会话永不入池（AttachManaged 构造新实例）；这里复位是防未来路径把
+        // 借入租约随池串味（P1，OrchesAdam/CrestCreates#197）。
+        _managedLease = null;
         await DisposeSessionAddedInterceptorsAsync().ConfigureAwait(false);
         ResetInterceptorsToPoolBase();
         Volatile.Write(ref _lastReturnedTimestamp, Environment.TickCount64);
@@ -942,6 +964,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
     private async Task DisposeCoreAsync()
     {
+        // P1（#197）：受管租约只标记释放——借入的连接/事务归调用方，本方法其余清理面
+        // （拦截器、复用槽、读侧资源）照常执行；_ownsConnection=false 保证不关闭借入连接。
+        _managedLease?.Release();
         // 主异常保留模式：首个清理异常作为主异常抛出，后续异常挂 Exception.Data 不丢弃
         //（与 GridReader/三 Provider 的清理约定一致）。
         Exception? cleanupException = null;
@@ -1437,6 +1462,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private void RebuildConnectionIfNeeded()
     {
         if (Volatile.Read(ref _connectionPoisoned) == 0) return;
+        // P1（#197）：受管模式禁止重建——借入连接断裂后必须 fail-closed，换新连接会让后续
+        // 命令脱离调用方事务静默执行（正是受管契约要排除的降级路径）
+        EnsureNotManaged("Reconnect");
 
         DbConnection old = _conn;
         DbConnection created = TProvider.CreateConnection(_options.ResolveConnectionString(), _options);
@@ -1651,6 +1679,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 作用域内不要发起写操作（会被门禁拒绝）；作用域可嵌套，最外层退出才释放池。</para></summary>
     public ParallelReadScope ForParallelReads()
     {
+        // P1（#197）：并行读作用域会自建独立连接（读路由或回落主连接串）——受管模式会逃逸借入事务
+        EnsureNotManaged(nameof(ForParallelReads));
         _operationState.EnterParallelReadScope();
         return new ParallelReadScope(this);
     }

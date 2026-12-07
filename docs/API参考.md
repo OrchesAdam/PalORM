@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v6.9.0 · .NET 11 · C# 15 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 1718 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 1735 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -190,6 +190,25 @@
 | `WithTransaction(action)` / `WithTransaction<T>(func)` | 自动 Commit/Rollback + 异常保留 |
 | `SavepointAsync(tran, name)` / `RollbackToAsync(tran, name)` | 保存点 |
 | `WithIsolationLevel(level)` | 隔离级别 |
+
+### 受管会话（AttachManaged，P1/CrestCreates#197，v7.1）
+
+调用方持有连接与事务，会话只是借入视图——用于内核把已开启事务的全链路（含 UoW 结算）交给 ORM 执行，而提交权不离开调用方。
+
+| API | 说明 |
+|------|------|
+| `DataSession<TProvider>.AttachManaged(connection, transaction, options)` | 构造受管会话：绑定**调用方持有**的已打开连接与其已开启事务（引用相等校验），不自建第二连接、不打开/关闭连接、不自开事务、不调用 Provider 初始化、不执行 `SessionSetupSql`。校验顺序：空参 → 连接 Open → `options.Validate()` → 拒绝 `ReadConnectionString`/`SessionSetupSql`（会逃逸借入事务）→ 事务存活 → 事务归属该连接；任一项不满足即抛出，不产生半绑定会话 |
+| `IsManagedSession` / `ManagedLease` | 是否受管（仅 `AttachManaged` 创建为 true）；租约实例（普通会话为 null） |
+| `ManagedSessionLease` | `Connection`/`Transaction`（借入实例引用）、`LeaseId`（本地租约标识）、`IsValid`（借入事务仍存活）、`IsReleased`（会话已释放）。释放后引用保留但 `IsValid` 为 false |
+| `ExecuteWithResilience(...)`（两个重载） | 受管分支退化为**单次执行**：借入事务内的部分执行不可安全重放，瞬时形状也不进入重试/熔断/总预算 |
+
+受管契约（禁降级——以下入口全部拒绝，任何一条都会让命令脱离调用方事务静默执行）：重连（判死标记命中时抛 `Reconnect is not supported on a managed session`，直查与 LINQ 两条重建入口同一守卫）、读路由、并行读独立连接（`ForParallelReads`）、自治事务入口（`BeginTransactionAsync`/`WithTransaction`/`WithTransactionRetry`）、`UseTransaction` 重绑与清场（含 `UseTransaction(null)`）。清理只释放会话自身，不处置借入的连接/事务；会话不自治 commit/rollback，提交三分类（Committed/KnownRollback/Unknown）由调用方观察。
+
+已知边界（均 fail-closed，绝不静默自动提交）：
+
+- **已完成事务**：Attach 只校验事务对象存活（其 `Connection` 非 null），不校验事务是否已提交/回滚。驱动若对「已完成未释放」的事务仍报告存活（Npgsql 当前即如此），该事务会被接受，之后每条命令由驱动确定性拒绝（`InvalidOperationException`）；驱动若改报失效则 Attach 直接以 `ArgumentException` 拒绝。需要更早失败的调用方可自行在 Attach 前断言事务仍活动。
+- **Provider 初始化跳过**：借入连接初始化状态（GUC/角色/PRAGMA 等）由调用方负责；`DbOptions.ConnectionString` 仅承载池/超时等会话参数。泛型入口接受任意 `DbConnection`/`DbTransaction`，不校验与 `TProvider` 匹配（当前设计范围：PostgreSQL 首期，非 PG 接入属调用方自担）。
+- **池化不变式**：受管会话永不进入会话池（池只创建/复用自持会话）。因此会话内部的「借入事务已登记」标记是会话生命周期量——随会话对象一起消亡，不存在归还复位路径。
 
 ### 会话池（DataSessionPool，v6.5）
 
