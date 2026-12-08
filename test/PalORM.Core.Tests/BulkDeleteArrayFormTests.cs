@@ -445,6 +445,10 @@ internal sealed class BulkDeleteArrayFormTests
 
     /// <summary>未注册哨兵——无 [Table] 注解，源生成器不注册（专供守卫次序断言的
     /// "空列表 + 未注册类型仍先报错"路径）。</summary>
+    // P4a RMC（CrestCreates#197）：new() 约束移除后 CA1812 失去约束实参证据；
+    // 未注册哨兵仅作泛型实参，按设计不实例化。
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+        Justification = "P4a RMC: constraint-based instantiability hint removed; unregistered sentinel is intentionally uninstantiated.")]
     internal sealed class TypedGuardUnregisteredRow
     {
         public long Id { get; set; }
