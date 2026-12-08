@@ -276,7 +276,7 @@ internal static class AutoTaggingEmitter
         string ReturnType,
         string TypeParams = "<T>",
         string Params = "(this global::PalORM.QueryBuilder<T> builder, global::System.Threading.CancellationToken ct = default)",
-        string Constraints = "where T : class, new()",
+        string Constraints = "where T : class",
         string ForwardArgs = "ct");
 
     /// <summary>

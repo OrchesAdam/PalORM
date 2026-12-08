@@ -20,7 +20,7 @@ public static class PostgreSqlExtensions
     /// <param name="column">JSONB 列名（标识符，经引号转义后进入 SQL 文本）。</param>
     /// <param name="path">JSON 键路径（绑定参数）。</param>
     /// <param name="value">比较值（绑定参数，按 text 比较；null 生成 IS NULL 语义请改用显式 SQL）。</param>
-    public static QueryBuilder<T> WhereJson<T>(this QueryBuilder<T> builder, string column, string path, object? value) where T : class, new()
+    public static QueryBuilder<T> WhereJson<T>(this QueryBuilder<T> builder, string column, string path, object? value) where T : class
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(column);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

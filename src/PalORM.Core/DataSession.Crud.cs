@@ -36,7 +36,7 @@ public sealed partial class DataSession<TProvider>
     /// <para>自动附加: 租户过滤([TenantAware])、软删除过滤([SoftDelete])；会话事务在执行时解析。</para>
     /// <para>ITM-774(r21)：本 doc 原悬空在 DataSession.cs 的 IgnoreFilters 之上（孤儿注释，
     /// 编译产物把两个 summary 并列到 IgnoreFilters 节点）——已迁回方法本体。</para></summary>
-    public QueryBuilder<T> From<T>() where T : class, new()
+    public QueryBuilder<T> From<T>() where T : class
     {
         _operationState.EnsureAvailable();
 
@@ -136,7 +136,7 @@ public sealed partial class DataSession<TProvider>
     /// 热路径不经过本方法；消息兼容层，防既有调用方依赖异常文本。</summary>
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void ThrowFromNotRegistered<T>(PalORM_Runtime.RuntimeRegistryState state)
-        where T : class, new()
+        where T : class
     {
         if (!state._rowFactories.TryGetValue(typeof(T), out _))
             throw new InvalidOperationException(
@@ -197,7 +197,7 @@ public sealed partial class DataSession<TProvider>
     /// 调用方必须确保 [TenantAware] 实体的 <c>tenant_id</c> 属性已赋值——NOT NULL 列约束在
     /// DB 层兜底拒绝未赋值写入，但应用层应通过 WithTenant 设置会话上下文并在构造实体时填值。</para></summary>
     public ValueTask<T> InsertAsync<T>(T entity, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
         // step16-P1：非 async 入口预热操作归属标记（调用方 EC 持久，体内 Enter 守卫命中免写）；
@@ -332,7 +332,7 @@ public sealed partial class DataSession<TProvider>
     private DbCommand? TryAcquireInsertCommand<T>(
         string commandText, CrudPlan plan, T entity, ref int servedOps, DbTransaction? activeTransaction,
         out bool needsPrepare)
-        where T : class, new()
+        where T : class
     {
         needsPrepare = false;
         if (plan.BindInsertValues is not { } valuesBinder)
@@ -393,7 +393,7 @@ public sealed partial class DataSession<TProvider>
     private DbCommand? TryAcquireUpsertCommand<T>(
         string commandText, CrudPlan plan, T entity, ref int servedOps, EntityFeatures features,
         DbTransaction? activeTransaction, out bool needsPrepare)
-        where T : class, new()
+        where T : class
     {
         needsPrepare = false;
         if (plan.BindUpsertValues is not { } valuesBinder || HasTenantFilter(features))
@@ -448,7 +448,7 @@ public sealed partial class DataSession<TProvider>
     private DbCommand? TryAcquireUpdateCommand<T>(
         string updateSql, CrudPlan plan, T entity, ref int servedOps,
         DbTransaction? activeTransaction, EntityFeatures features, out bool needsPrepare)
-        where T : class, new()
+        where T : class
     {
         needsPrepare = false;
         if (plan.BindUpdateValues is not { } valuesBinder || HasTenantFilter(features))
@@ -516,7 +516,7 @@ public sealed partial class DataSession<TProvider>
     private DbCommand? TryAcquireGetByKeyCommand<T>(
         string commandText, object key, CrudPlan plan, EntityRuntimeInfo info, DbTransaction? activeTransaction,
         out bool needsPrepare)
-        where T : class, new()
+        where T : class
     {
         needsPrepare = false;
         if (HasTenantFilter(info.Features))
@@ -599,7 +599,7 @@ public sealed partial class DataSession<TProvider>
     private DbCommand? TryAcquireDeleteCommand<T>(
         string commandText, object key, CrudPlan plan, EntityRuntimeInfo info, DbTransaction? activeTransaction,
         out bool needsPrepare)
-        where T : class, new()
+        where T : class
     {
         needsPrepare = false;
         if (HasTenantFilter(info.Features))
@@ -663,7 +663,7 @@ public sealed partial class DataSession<TProvider>
     private DbCommand? TryAcquireSoftDeleteCommand<T>(
         string commandText, object key, CrudPlan plan, EntityRuntimeInfo info, DbTransaction? activeTransaction,
         out bool needsPrepare)
-        where T : class, new()
+        where T : class
     {
         needsPrepare = false;
         if (HasTenantFilter(info.Features))
@@ -721,7 +721,7 @@ public sealed partial class DataSession<TProvider>
     /// 语义与抽出前 UpdateCoreAsync 内联实现逐位一致。</summary>
     private static int ApplyUpdateOutcome<T>(
         CrudPlan plan, T entity, int affectedRows, List<DeferredVersionIncrement>? deferredVersionIncrements)
-        where T : class, new()
+        where T : class
     {
         if (plan.IncrementVersion is null)
             return affectedRows;
@@ -750,7 +750,7 @@ public sealed partial class DataSession<TProvider>
     /// 拆出后：无并发令牌/单条路径零闭包；批量乐观锁路径的条目内联进列表背衬数组
     /// （M4.4，2026-10-31：原 lambda 每行一个 display class + 委托，现为零堆分配的只读结构体）。</summary>
     private static void DeferVersionIncrement<T>(
-        Action<object> increment, T entity, List<DeferredVersionIncrement> deferred) where T : class, new()
+        Action<object> increment, T entity, List<DeferredVersionIncrement> deferred) where T : class
         => deferred.Add(new DeferredVersionIncrement(increment, entity));
 
     /// <summary>延迟版本回填条目（M4.4）——只读结构体内联进 <see cref="List{T}"/> 背衬数组，
@@ -772,7 +772,7 @@ public sealed partial class DataSession<TProvider>
     private async ValueTask<T> InsertCoreAsync<T>(
         T entity,
         object? operationOwner,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct) where T : class
     {
         using SessionOperationState.SessionOperationLease operation =
             EnterOperation(operationOwner);
@@ -877,7 +877,7 @@ public sealed partial class DataSession<TProvider>
     private async ValueTask<T> InsertWithReturningAsync<T>(
         EntityRuntimeInfo info,
         DbCommand cmd, CrudPlan plan, T entity, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // v5.6.0 收窄路径：RETURNING 只回主键（生成器保守判定，见 CrudBindings.InsertReturningKeyOnly）。
         // 结果集与插入值恒等——整行物化等价于返回调用方实体 + 回填 ID；
@@ -934,7 +934,7 @@ public sealed partial class DataSession<TProvider>
     private async ValueTask<T> InsertWithLastInsertIdAsync<T>(
         EntityRuntimeInfo info,
         DbCommand cmd, T entity, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         if (TProvider.Dialect != SqlDialect.MySql)
             throw new NotSupportedException(
@@ -977,7 +977,7 @@ public sealed partial class DataSession<TProvider>
     /// 别的租户，部分实体未赋租户值也不会清空该列；确需迁移租户用原生 SQL。</para>
     /// <para>单次查找: 使用 CrudMetadatas 聚合字典, 一次 TryGetValue 替代三次独立查找。</para></summary>
     public ValueTask<int> UpdateAsync<T>(T entity, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
         // step16-P1：同 InsertAsync——预热使事务内循环 UpdateAsync（TxRollback 形态）每行免 EC COW
@@ -994,7 +994,7 @@ public sealed partial class DataSession<TProvider>
     /// 值只进 <c>@pN</c> 占位，绝不拼接文本；守卫存在时不走命令复用槽（SQL 文本随守卫形状变化）。</para>
     /// <para>与 [ConcurrencyCheck] 组合时 0 行仍按并发冲突抛 <see cref="ConcurrencyConflictException"/>。</para></summary>
     public ValueTask<int> UpdateAsync<T>(T entity, FormattableString writeGuard, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
         ArgumentNullException.ThrowIfNull(writeGuard);
@@ -1012,7 +1012,7 @@ public sealed partial class DataSession<TProvider>
         object? operationOwner,
         CancellationToken ct,
         List<DeferredVersionIncrement>? deferredVersionIncrements = null,
-        FormattableString? writeGuard = null) where T : class, new()
+        FormattableString? writeGuard = null) where T : class
     {
         using SessionOperationState.SessionOperationLease operation =
             EnterOperation(operationOwner);
@@ -1079,7 +1079,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>按主键删除。[SoftDelete] 实体执行 UPDATE deleted_at，否则物理 DELETE。</summary>
     public ValueTask<int> DeleteAsync<T>(object key, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
         => DeleteCoreAsync<T>(key, null, ct);
 
     /// <summary>按主键删除（调用方条件写守卫）。守卫以 <c>AND (&lt;guard&gt;)</c> 追加到
@@ -1087,7 +1087,7 @@ public sealed partial class DataSession<TProvider>
     /// 绑定；返回受影响行数，0 = 目标不满足守卫（不抛异常，由调用方决定 fail-closed 语义）。
     /// <para>守卫存在时不走命令复用槽。</para></summary>
     public ValueTask<int> DeleteAsync<T>(object key, FormattableString writeGuard, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(writeGuard);
         if (string.IsNullOrWhiteSpace(writeGuard.Format))
@@ -1098,7 +1098,7 @@ public sealed partial class DataSession<TProvider>
     }
 
     private async ValueTask<int> DeleteCoreAsync<T>(object key, FormattableString? writeGuard, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
@@ -1152,7 +1152,7 @@ public sealed partial class DataSession<TProvider>
     private async ValueTask<int> DeletePhysicalAsync<T>(
         object key, EntityRuntimeInfo info, CrudPlan plan, CommandSqlSet sqls,
         DbTransaction? activeTransaction, CancellationToken ct, FormattableString? writeGuard = null)
-        where T : class, new()
+        where T : class
     {
         bool hasTenant = HasTenantFilter(info.Features);
         string commandText = hasTenant
@@ -1192,7 +1192,7 @@ public sealed partial class DataSession<TProvider>
     /// （DEC-1/ADR-X 裁决 A：写路径同样放开，这是唯一跨租户运维出口）。性能与非软删实体的
     /// DeleteAsync 逐指令等价（同一条物理删除路径）。</para></summary>
     public async ValueTask<int> HardDeleteAsync<T>(object key, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
@@ -1209,7 +1209,7 @@ public sealed partial class DataSession<TProvider>
     /// 裁决 A 的写侧放开）。稳态零托管分配：SQL 走 2 槽静态
     /// 缓存；低频操作不建命令复用槽（Lessons B98：摊销不掉槽检查成本）。</para></summary>
     public async ValueTask<int> RestoreAsync<T>(object key, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
@@ -1249,7 +1249,7 @@ public sealed partial class DataSession<TProvider>
     /// 4 槽静态缓存（零字典查找）；本方法退化为纯构建器，仅槽未命中时调用。</summary>
     private static string GetGetByKeySql<T>(IReadOnlyList<string> columnNames, string tableName,
         string filter)
-        where T : class, new()
+        where T : class
     {
         string selectColumns = GetSelectColumns<T>(columnNames);
         string pkColumn = GetPkColumn<T>();
@@ -1263,7 +1263,7 @@ public sealed partial class DataSession<TProvider>
     /// 元组键查找（FilterForms + GetByKeySql），现命中路径零查找。
     /// <para><b>并发</b>：写入竞态良性（同输入恒同输出、引用写原子）；调用点都在操作租约内
     /// （WithTenant/IgnoreFilters 受 ITM-568 门禁保护，租约期间判别位恒定）。</para></summary>
-    private string GetGetByKeySqlFast<T>(EntityRuntimeInfo info) where T : class, new()
+    private string GetGetByKeySqlFast<T>(EntityRuntimeInfo info) where T : class
     {
         bool hasTenant = HasTenantFilter(info.Features);
         int slot = (hasTenant ? 2 : 0) | (_ignoreFilters ? 1 : 0);
@@ -1284,7 +1284,7 @@ public sealed partial class DataSession<TProvider>
         Justification = "T 不出现在字段类型是刻意的：分片键是 (TProvider, T) 的闭合类型本身，字段值是该分片的 4 个可能 SQL 之一。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2743",
         Justification = "静态数组按 (TProvider, T) 分片正是本缓存的目的（每闭合类型一份），非跨泛型实例共享事故。")]
-    private static class GetByKeySqlSlot<T> where T : class, new()
+    private static class GetByKeySqlSlot<T> where T : class
     {
         /// <summary>4 个槽：bit1=hasTenant，bit0=ignoreFilters。null = 未构建。</summary>
         public static readonly string?[] Slots = new string?[4];
@@ -1303,7 +1303,7 @@ public sealed partial class DataSession<TProvider>
         Justification = "静态槽按 (TProvider, T) 分片正是本缓存的目的（每闭合类型一份），非跨泛型实例共享事故。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2223",
         Justification = "缓存槽字段必须可变（null → 构建值的单次写入；PostgreSqlProvider.QuotedTargetBuildCount 的计数器/槽位同型抑制先例）。仅缓存基础设施读写，无生产可写面。")]
-    private static class SqlSlots<T> where T : class, new()
+    private static class SqlSlots<T> where T : class
     {
         /// <summary>GetAllAsync 完整 SQL：bit1=hasSoftDelete，bit0=hasTenant（0 = 裸全表句）。</summary>
         public static readonly string?[] GetAll = new string?[4];
@@ -1429,7 +1429,7 @@ public sealed partial class DataSession<TProvider>
     /// 全部有效组合，同值恒同 SQL）。</summary>
     private static string GetGetAllSql<T>(
         DefaultFilterForms forms, IReadOnlyList<string> columnNames, string tableName)
-        where T : class, new()
+        where T : class
     {
         string selectColumns = GetSelectColumns<T>(columnNames);
         // S2077 报备（M1-5，与原调用点同）：selectColumns 为 (Type,Dialect) 缓存的引用列清单、
@@ -1441,7 +1441,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>G4：GetAllAsync 完整 SQL 的 4 槽静态缓存取用（F6b 同型）——bit1=hasSoftDelete、
     /// bit0=hasTenant，命中路径零字典查找（原 per-(Type, Dialect, 过滤形态) 元组键）。</summary>
-    private string GetGetAllSqlFast<T>(EntityRuntimeInfo info) where T : class, new()
+    private string GetGetAllSqlFast<T>(EntityRuntimeInfo info) where T : class
     {
         int slot = FilterSlotBits(info.Features);
         if (SqlSlots<T>.GetAll[slot] is { } cached)
@@ -1462,7 +1462,7 @@ public sealed partial class DataSession<TProvider>
     /// Enter 写 AsyncLocal 落在 async 体内不回流调用方，稳态每读重付一次 EC 拷贝（探针
     /// readprewarm A/B 裁决）。</remarks>
     public ValueTask<T?> GetAsync<T>(object key, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
@@ -1484,7 +1484,7 @@ public sealed partial class DataSession<TProvider>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3776",
         Justification = "超时解包作为独立 catch 分支叠加在既有「直调、重试、熔断」编排上；把异常翻译抽走会把同一段控制流的两个关注点拆到两处，可读性反而下降")]
     private async ValueTask<T?> GetByKeyEntryAsync<T>(object key, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // M1：D4/D7 判定已移入 GetByKeyCoreAsync 执行内核（每次尝试独立，不覆盖重试累计耗时）
         try
@@ -1570,7 +1570,7 @@ public sealed partial class DataSession<TProvider>
     /// 刀1：签名改携 EntityRuntimeInfo（features/工厂/列名/表名一次取全）。</summary>
     private async ValueTask<T?> ParallelGetByKeyCoreAsync<T>(
         EntityRuntimeInfo info, object key, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         // M1：判定挂在本执行内核（每次尝试独立），不覆盖弹性重试的累计耗时
         long startTimestamp = CommandTimeoutNormalizer.Begin(
@@ -1609,7 +1609,7 @@ public sealed partial class DataSession<TProvider>
     /// 守卫式重设（Transaction/CommandTimeout 同值不重设，省 SqliteCommand setter 重验证）。</summary>
     private async ValueTask<T?> GetByKeyCoreAsync<T>(
         EntityRuntimeInfo info, DbTransaction? activeTransaction, object key, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         // M1：判定挂在本执行内核（每次尝试独立），不覆盖弹性重试的累计耗时
         long startTimestamp = CommandTimeoutNormalizer.Begin(
@@ -1654,7 +1654,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>查询全表。（R4 预热包装同 <see cref="GetAsync{T}"/>。）</summary>
     public ValueTask<List<T>> GetAllAsync<T>(CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
@@ -1664,7 +1664,7 @@ public sealed partial class DataSession<TProvider>
 
     // G2 证伪回退（2026-10-14，勿重开非 async 租约入口）：理由见 GetByKeyEntryAsync 上方登记
     private async ValueTask<List<T>> GetAllEntryAsync<T>(CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // M1：D4/D7 判定已移入 GetAllCoreAsync 执行内核（每次尝试独立，不覆盖重试累计耗时）
         try
@@ -1728,7 +1728,7 @@ public sealed partial class DataSession<TProvider>
     /// 晋升后每次全表查询省命令创建/释放与租户参数重建（P1-1 同型；实测 2000 行读省 ~300B/次）。</summary>
     private async ValueTask<List<T>> GetAllCoreAsync<T>(
         EntityRuntimeInfo info, DbTransaction? activeTransaction, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         // M1：判定挂在本执行内核（每次尝试独立），不覆盖弹性重试的累计耗时
         long startTimestamp = CommandTimeoutNormalizer.Begin(
@@ -1788,10 +1788,10 @@ public sealed partial class DataSession<TProvider>
     /// <para>M4.6（2026-10-31）：记录宿主移到 <see cref="SessionOperationState"/>——LINQ 管线
     /// 经 <c>QueryExecutionState.OperationState</c> 共享同一份记录，直查族与 LINQ 路径的
     /// 容量启发从此同源。并发语义不变（作用域内读并发由 ConcurrentDictionary 兜住）。</para></summary>
-    private int GetMaterializedCapacity<T>() where T : class, new()
+    private int GetMaterializedCapacity<T>() where T : class
         => _operationState.GetMaterializedCapacity<T>();
 
-    private void RecordMaterializedCount<T>(int count) where T : class, new()
+    private void RecordMaterializedCount<T>(int count) where T : class
         => _operationState.RecordMaterializedCount<T>(count);
 
     // ─── 多键点读（GetByKeyManyAsync，2026-11-05 性能方案 Phase 1）──────
@@ -1818,7 +1818,7 @@ public sealed partial class DataSession<TProvider>
     /// <param name="ct">取消令牌。</param>
     /// <returns>命中实体的列表，行数 ≤ <paramref name="keys"/> 的数量；顺序不承诺。</returns>
     public ValueTask<List<T>> GetByKeyManyAsync<T>(IReadOnlyList<object> keys, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(keys);
         if (keys.Count == 0)
@@ -1841,7 +1841,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>多键点读入口（GetAllEntryAsync 同型：租约 + 成功路径零弹性的弹性编排）。</summary>
     private async ValueTask<List<T>> GetByKeyManyEntryAsync<T>(IReadOnlyList<object> keys, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // M1：D4/D7 判定已移入 GetByKeyManyCoreAsync 执行内核（每次尝试独立，不覆盖重试累计耗时）
         try
@@ -1898,7 +1898,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>多键点读执行核心：三条方言形态分流（json_each / = ANY / 分批 IN）。</summary>
     private async ValueTask<List<T>> GetByKeyManyCoreAsync<T>(
         EntityRuntimeInfo info, DbTransaction? activeTransaction, IReadOnlyList<object> keys, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         // M1：判定挂在本执行内核（每次尝试独立），不覆盖弹性重试的累计耗时
         long startTimestamp = CommandTimeoutNormalizer.Begin(
@@ -1971,7 +1971,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>读取并物化为列表（复用 ResultListReader 的池化内核；容量启发取键数上界）。</summary>
     private async ValueTask<List<T>> ReadManyRowsAsync<T>(
         EntityRuntimeInfo info, DbCommand cmd, int capacityHint, ReadCommandLease lease, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         await using DbDataReader reader = await ExecuteReaderAsync(cmd, token).ConfigureAwait(false);
         List<T> rows = await ResultListReader.ReadAllAsync(
@@ -1987,7 +1987,7 @@ public sealed partial class DataSession<TProvider>
     private async ValueTask<List<T>> ExecuteInFormReadAsync<T>(
         EntityRuntimeInfo info, DbTransaction? activeTransaction, IReadOnlyList<object> keys,
         Func<object, object?>? convertKey, ReadManyIdentifiers ids, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         int tenantParamCount = HasTenantFilter(info.Features) ? 1 : 0;
         // 批宽经单一真源（BatchPlan）：每键 1 个参数，行数上限取 MaxRowsPerBatch
@@ -2087,7 +2087,7 @@ public sealed partial class DataSession<TProvider>
     /// 能力缓存；键形态不适用时回退 IN，不写能力缓存（键类型与引擎能力无关）。</summary>
     private async ValueTask<bool> UseJsonEachReadForm<T>(
         EntityRuntimeInfo info, IReadOnlyList<object> keys, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.JsonEachDeleteSupported is false)
         {
@@ -2105,7 +2105,7 @@ public sealed partial class DataSession<TProvider>
     /// <para>[TenantAware]：冲突更新 SET 不包含 tenant_id（Insert 仍按实体值写入），
     /// UPSERT 不能把已有行搬到别的租户。</para></summary>
     public ValueTask<T> SaveAsync<T>(T entity, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
         // step16-P1：同 InsertAsync——非 async 入口预热操作归属标记
@@ -2117,7 +2117,7 @@ public sealed partial class DataSession<TProvider>
     private async ValueTask<T> SaveCoreAsync<T>(
         T entity,
         object? operationOwner,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct) where T : class
     {
         using SessionOperationState.SessionOperationLease operation =
             EnterOperation(operationOwner);
@@ -2204,7 +2204,7 @@ public sealed partial class DataSession<TProvider>
     /// 在 RETURNING 前插 WHERE 租户条件（冲突不命中=0 行=静默跳过，返回实体回显）。</summary>
     private static async ValueTask<T> UpsertWithReturningAsync<T>(
         DbCommand cmd, CommandSqlSet sqls, CrudPlan plan, T entity, bool tenantGuarded, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         cmd.CommandText = tenantGuarded
             ? UpsertTenantGuardedSql<T>(sqls.UpsertReturning)
@@ -2224,7 +2224,7 @@ public sealed partial class DataSession<TProvider>
     private static async ValueTask<T> UpsertWithMySqlAsync<T>(
         DbCommand cmd, CommandSqlSet sqls,
         T entity, bool tenantGuarded, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         if (TProvider.Dialect != SqlDialect.MySql)
             throw new NotSupportedException(
@@ -2244,7 +2244,7 @@ public sealed partial class DataSession<TProvider>
     /// <summary>快路径：静态槽命中时零注册表读取。未命中才取 CurrentState 快照走冷路径
     ///（与 <see cref="GetCommandSqls{T}(PalORM_Runtime.RuntimeRegistryState)"/> 同一异常消息）。</summary>
     private static CommandSqlSet GetCommandSqls<T>()
-        where T : class, new()
+        where T : class
     {
         if (SqlSlots<T>.CommandSqls is { } cached)
             return cached;
@@ -2253,7 +2253,7 @@ public sealed partial class DataSession<TProvider>
 
     private static CommandSqlSet GetCommandSqls<T>(
         PalORM_Runtime.RuntimeRegistryState state)
-        where T : class, new()
+        where T : class
     {
         // G5（2026-10-13 五轮微项包）：刀1 同型静态缓存——Register 拒绝对已注册类型重复注册，
         // 类型级注册表条目单调不可变（ITM-758 live 读安全性论证同源），首次成功查找后按

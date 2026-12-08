@@ -167,7 +167,7 @@ public sealed class StoredProcBuilder
     }
 
     /// <summary>执行并返回结果集。</summary>
-    public async ValueTask<List<T>> QueryAsync<T>(CancellationToken ct = default) where T : class, new()
+    public async ValueTask<List<T>> QueryAsync<T>(CancellationToken ct = default) where T : class
     {
         // 先取门禁租约再校验元数据、最后置"已执行"标志（ITM-424/692）：门禁拒绝或
         // 未注册类型失败都不得永久消耗 single-use builder。

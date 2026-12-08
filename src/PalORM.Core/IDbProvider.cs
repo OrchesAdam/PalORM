@@ -194,7 +194,7 @@ public interface IDbProvider
     static virtual Task<long> BulkInsertAsync<T>(DbConnection conn, DbTransaction? transaction,
         IReadOnlyList<T> entities, int batchSize, int commandTimeoutSeconds, CancellationToken ct,
         System.Data.IsolationLevel isolationLevel = System.Data.IsolationLevel.ReadCommitted)  // r6-N2：会话隔离级别透传
-        where T : class, new()
+        where T : class
     {
         throw new NotSupportedException("Override BulkInsertAsync in your provider for optimized bulk insert.");
     }

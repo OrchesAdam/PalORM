@@ -17,7 +17,11 @@ internal sealed record TableModel(
     bool IsTenantAware,
     EquatableArray<ColumnModel> Columns,
     EquatableArray<IndexModel> Indexes,
-    EquatableArray<ForeignKeyModel> ForeignKeys)
+    EquatableArray<ForeignKeyModel> ForeignKeys,
+    // P4a S-A0.1 Spike：外部映射声明的物化策略——null 走对象初始化器（既有行为）；
+    // 非 null 时 RowFactory 改为调用该静态工厂，参数按名称（忽略大小写）绑定到列。
+    string? FactoryMethodName = null,
+    EquatableArray<string>? FactoryParameterNames = null)
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -404,7 +408,7 @@ internal sealed record TableModel(
                 ? v
                 : null;
 
-    private static string MapToDbType(ITypeSymbol type)
+    internal static string MapToDbType(ITypeSymbol type)
     {
         // byte[] 一维数组：legacy 单方言 DDL（SQLite 风格）映射 BLOB；方言重载走
         // MigrationEmitter.GetBinaryDbType（BYTEA/BLOB/LONGBLOB + VARBINARY 索引前缀）

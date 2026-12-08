@@ -541,7 +541,7 @@ internal sealed class SessionOperationState
     }
 
     /// <summary>取会话内上次同实体物化行数（无记录 16）。</summary>
-    internal int GetMaterializedCapacity<T>() where T : class, new()
+    internal int GetMaterializedCapacity<T>() where T : class
     {
         System.Collections.Concurrent.ConcurrentDictionary<Type, int>? dict = _materializedCapacity;
         if (dict is not null && dict.TryGetValue(typeof(T), out int cap))
@@ -555,7 +555,7 @@ internal sealed class SessionOperationState
     /// 重复查询每次付一条字典写。内联槽路径零分配：先写值再发布类型，读侧先读类型。
     /// <para>下调规则见 <see cref="NextCapacityHint"/>；首次记录时与默认取值（16）相同的规模
     /// 不占内联槽，保持「小查询零写入」的既有成本。</para></summary>
-    internal void RecordMaterializedCount<T>(int count) where T : class, new()
+    internal void RecordMaterializedCount<T>(int count) where T : class
     {
         int target = Math.Clamp(count, MinCapacityHint, SqlLimits.MaxMaterializedCapacityHint);
         Type type = typeof(T);

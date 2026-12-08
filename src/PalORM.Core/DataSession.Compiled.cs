@@ -12,7 +12,7 @@ public sealed partial class DataSession<TProvider>
     /// 名称须与 SQL 占位符一致且以 '@' 开头。计划是会话级对象（命令绑定主连接），
     /// 须在会话释放前 Dispose。</para></summary>
     public CompiledQuery<T, TProvider> Compile<T>(string sql, params string[] parameterNames)
-        where T : class, new()
+        where T : class
         => new(this, sql, parameterNames);
 
     /// <summary>计划命令（主连接；不进入直查复用槽——计划自己持有命令）。</summary>
@@ -24,10 +24,10 @@ public sealed partial class DataSession<TProvider>
 
     internal bool CompiledSyncRowRead => PreferSynchronousRowRead;
 
-    internal int CompiledCapacity<T>() where T : class, new() => GetMaterializedCapacity<T>();
+    internal int CompiledCapacity<T>() where T : class => GetMaterializedCapacity<T>();
 
     /// <summary>当前是否处于并行读作用域——编译计划的并发守卫（契约 ⑤，2026-11-24）。</summary>
     internal bool CompiledParallelReadsActive => _operationState.ParallelReadsEnabled;
 
-    internal void CompiledRecordCount<T>(int count) where T : class, new() => RecordMaterializedCount<T>(count);
+    internal void CompiledRecordCount<T>(int count) where T : class => RecordMaterializedCount<T>(count);
 }

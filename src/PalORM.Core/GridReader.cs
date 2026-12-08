@@ -47,7 +47,7 @@ public sealed class GridReader : IAsyncDisposable
     }
 
     /// <summary>读取当前结果集。</summary>
-    public async ValueTask<List<T>> ReadAsync<T>(CancellationToken ct = default) where T : class, new()
+    public async ValueTask<List<T>> ReadAsync<T>(CancellationToken ct = default) where T : class
     {
         // ITM-813（r23 实修）+ ITM-882（r24 补全）：EnterRead 移入 try——_state!=0 时它抛
         // ObjectDisposedException，原形态该路径不过 catch → _observation.Complete 永不执行 →
@@ -90,7 +90,7 @@ public sealed class GridReader : IAsyncDisposable
     }
 
     /// <summary>读取当前结果集第一行（不物化全量）。</summary>
-    public async ValueTask<T?> ReadFirstAsync<T>(CancellationToken ct = default) where T : class, new()
+    public async ValueTask<T?> ReadFirstAsync<T>(CancellationToken ct = default) where T : class
     {
         // ITM-882（r24）：ITM-813 在 ReadAsync 修掉的形态在此原样残留——EnterRead 在 try 外，
         // 被拒路径绕过 catch（观测不 Complete）。与 ReadAsync 同款 entered 两面形态。

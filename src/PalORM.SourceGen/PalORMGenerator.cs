@@ -1,4 +1,7 @@
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -31,6 +34,18 @@ public sealed class PalORMGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    /// <summary>PALORM060（P4a S-A0.1 Spike）：外部映射声明（AdditionalFiles
+    /// <c>*.palorm-mapping.json</c>）解析或合成失败——声明即唯一契约，任何歧义
+    /// （类型/属性缺失、工厂参数不匹配、与 [Table] 重复声明）都必须编译期 fail-closed，
+    /// 不得静默跳过。</summary>
+    internal static readonly DiagnosticDescriptor ExternalMappingInvalid = new(
+        id: "PALORM060",
+        title: "External mapping declaration is invalid",
+        messageFormat: "{0}",
+        category: "PalORM",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         // ── 实体表模型 ──
@@ -50,6 +65,18 @@ public sealed class PalORMGenerator : IIncrementalGenerator
             // 但 Roslyn 增量管道默认用 ReferenceEqualityComparer，导致实体未变更时仍重新生成。
             // WithComparer 让管道用值相等判断，提高增量缓存命中率（大项目构建时间进一步降低）。
             .WithComparer(EqualityComparer<TableModel>.Default);
+
+        // ── 外部映射声明（P4a S-A0.1 Spike）──
+        // 真实框架基类聚合无法携带 [Table]/[Key]/[Column] 注解（基类属性在框架程序集、
+        // 领域项目不引用 ORM）。消费者程序集以 AdditionalFiles JSON 声明映射，生成器经
+        // Compilation.GetTypeByMetadataName 解析实体后合成与注解路径同构的 TableModel。
+        // Spike 取舍：Combine(CompilationProvider) 使该分支随编译输入变化重跑（非增量），
+        // 换来符号解析能力；crest.4 正式设计另行收敛。
+        var externalModels = context.AdditionalTextsProvider
+            .Where(static text => text.Path.EndsWith(".palorm-mapping.json", StringComparison.OrdinalIgnoreCase))
+            .Collect()
+            .Combine(context.CompilationProvider)
+            .Select(static (pair, _) => ExternalMappingBuilder.BuildAll(pair.Right, pair.Left));
 
         // ── 方言选择性发射（GEN-008，2026-09-23）──
         // build_property.PalORMTargetDialects（逗号分隔：postgresql/mysql/sqlite）；缺省/空 = 三方言全发射。
@@ -72,12 +99,40 @@ public sealed class PalORMGenerator : IIncrementalGenerator
             spc.AddSource(CreateStableHintName("Migration", pair.Left.EntityTypeName), MigrationEmitter.Generate(pair.Left));
         });
 
-        // Registry: ModuleInitializer (Phase 1)
-        context.RegisterSourceOutput(tableModels.Collect().Combine(dialectSelection), static (spc, input) =>
-        {
-            spc.AddSource("PalORM_Registry.g.cs",
-                RegistryEmitter.Generate(new EquatableArray<TableModel>(input.Left), input.Right));
-        });
+        // Registry: ModuleInitializer (Phase 1)——注解路径 + 外部映射声明合并注册。
+        // 外部实体在此统一发射 RowFactory/CommandFactory/Migration（与注解路径产物同构），
+        // 并与 [Table] 实体去重（同类型双声明 fail-closed，PALORM060）。
+        context.RegisterSourceOutput(
+            tableModels.Collect().Combine(externalModels).Combine(dialectSelection),
+            static (spc, input) =>
+            {
+                ImmutableArray<TableModel> attributeModels = input.Left.Left;
+                ExternalMappingBuilder.BuildResult external = input.Left.Right;
+                DialectSelection dialects = input.Right;
+
+                foreach (string error in external.Errors.ToArray())
+                    spc.ReportDiagnostic(Diagnostic.Create(ExternalMappingInvalid, Location.None, error));
+
+                var attributeTypeNames = new HashSet<string>(
+                    attributeModels.Select(static m => m.EntityTypeName), StringComparer.Ordinal);
+                var merged = new List<TableModel>(attributeModels);
+                foreach (TableModel model in external.Models.ToArray())
+                {
+                    if (!attributeTypeNames.Add(model.EntityTypeName))
+                    {
+                        spc.ReportDiagnostic(Diagnostic.Create(ExternalMappingInvalid, Location.None,
+                            $"type '{model.EntityTypeName}' has both a [Table] attribute mapping and an external mapping declaration"));
+                        continue;
+                    }
+                    merged.Add(model);
+                    spc.AddSource(CreateStableHintName("RowFactory", model.EntityTypeName), RowFactoryEmitter.Generate(model));
+                    spc.AddSource(CreateStableHintName("CommandFactory", model.EntityTypeName), CommandFactoryEmitter.Generate(model, dialects));
+                    spc.AddSource(CreateStableHintName("Migration", model.EntityTypeName), MigrationEmitter.Generate(model));
+                }
+
+                spc.AddSource("PalORM_Registry.g.cs",
+                    RegistryEmitter.Generate(new EquatableArray<TableModel>(merged.ToArray()), dialects));
+            });
 
         // PALORM045 兜底（评审 2026-09-02）：transform 失败面显式呈现——正常构建下对应
         // 分析器诊断（多为 Error）先行阻断编译，本 Warning 无感；分析器规则被抑制时它是

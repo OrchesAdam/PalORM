@@ -48,18 +48,25 @@ internal static class RowFactoryEmitter
         sb.AppendLine($"    internal static readonly global::System.Func<global::System.Data.Common.DbDataReader, {model.EntityTypeName}> Read");
         sb.AppendLine($"        = static (global::System.Data.Common.DbDataReader r) =>");
         sb.AppendLine("    {");
-        sb.AppendLine($"        return new {model.EntityTypeName}");
-        sb.AppendLine("        {");
-
-        int ordinal = 0;
-        foreach (var col in model.Columns)
+        if (model.FactoryMethodName is null)
         {
-            string readCall = GetReadExpression(col, ordinal, model.GeneratedTypeSuffix);
-            sb.AppendLine($"            {col.EscapedPropertyName} = {readCall},");
-            ordinal++;
-        }
+            sb.AppendLine($"        return new {model.EntityTypeName}");
+            sb.AppendLine("        {");
 
-        sb.AppendLine("        };");
+            int ordinal = 0;
+            foreach (var col in model.Columns)
+            {
+                string readCall = GetReadExpression(col, ordinal, model.GeneratedTypeSuffix);
+                sb.AppendLine($"            {col.EscapedPropertyName} = {readCall},");
+                ordinal++;
+            }
+
+            sb.AppendLine("        };");
+        }
+        else
+        {
+            AppendStaticFactoryMaterialization(sb, model);
+        }
         sb.AppendLine("    };");
 
         // ITM-520：char 列经 GetString(o)[0] 读取，空串会抛 IndexOutOfRange 且无列名可诊断。
@@ -93,6 +100,30 @@ internal static class RowFactoryEmitter
         }
         sb.AppendLine("}");
         return sb.ToString();
+    }
+
+    /// <summary>P4a S-A0.1 Spike：StaticFactory 物化——按声明参数名（忽略大小写）绑定到列 ordinal。
+    /// 参数与列的双向完整匹配由 <see cref="ExternalMappingBuilder"/> 在模型合成期保证。</summary>
+    private static void AppendStaticFactoryMaterialization(System.Text.StringBuilder sb, TableModel model)
+    {
+        var ordinalByName = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
+        int index = 0;
+        foreach (var col in model.Columns)
+        {
+            ordinalByName[col.PropertyName] = index;
+            index++;
+        }
+
+        string[] parameterNames = model.FactoryParameterNames!.Value.ToArray();
+        sb.AppendLine($"        return {model.EntityTypeName}.{model.FactoryMethodName}(");
+        for (int i = 0; i < parameterNames.Length; i++)
+        {
+            string parameterName = parameterNames[i];
+            int ordinal = ordinalByName[parameterName];
+            string readCall = GetReadExpression(model.Columns.AsSpan()[ordinal], ordinal, model.GeneratedTypeSuffix);
+            string suffix = i == parameterNames.Length - 1 ? ");" : ",";
+            sb.AppendLine($"            {parameterName}: {readCall}{suffix}");
+        }
     }
 
     /// <summary>模型是否含 char 列——决定是否生成 ReadChar 辅助方法（ITM-520）。</summary>

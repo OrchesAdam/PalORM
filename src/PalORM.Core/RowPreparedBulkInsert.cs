@@ -41,7 +41,7 @@ public static class RowPreparedBulkInsert
         IReadOnlyList<T> entities,
         BulkContext ctx,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // 守卫与 MultiValueBulkInsert 同族：BatchSize/超时拒绝非法值（BatchSize 不再塑形但仍校验）
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ctx.BatchSize);
@@ -155,7 +155,7 @@ public static class RowPreparedBulkInsert
         Action<DbParameter[], int>? initInsertParameters,
         int columnCount,
         int commandTimeoutSeconds,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct) where T : class
     {
         long total = 0;
         // 不用 await using：释放统一走 finally 的 DisposePreservingAsync（附加到主异常

@@ -369,7 +369,7 @@ public sealed class SqliteProvider : IDbProvider
     public static Task<long> BulkInsertAsync<T>(DbConnection conn, DbTransaction? transaction,
         IReadOnlyList<T> entities, int batchSize, int commandTimeoutSeconds, CancellationToken ct,
         System.Data.IsolationLevel isolationLevel = System.Data.IsolationLevel.ReadCommitted)
-        where T : class, new()
+        where T : class
         => RowPreparedBulkInsert.ExecuteAsync(
             conn, transaction, entities,
             new BulkContext(
