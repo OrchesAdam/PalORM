@@ -3,14 +3,16 @@ using System.Collections.Generic;
 
 namespace PalORM.SourceGen;
 
-/// <summary>外部映射声明（External Mapping Declaration，P4a S-A0.1 Spike）。
+/// <summary>外部映射声明（External Mapping Declaration，P4a crest.4）。
 /// <para>用途：真实框架基类聚合无法携带 <c>[Table]/[Key]/[Column]</c> 注解（基类属性在
 /// 框架程序集、领域层不引用 ORM），改由消费者程序集以 AdditionalFiles JSON
 /// （<c>*.palorm-mapping.json</c>）声明表名、显式属性选择、继承/约定主键与静态工厂物化。
 /// 生成器经 <c>Compilation.GetTypeByMetadataName</c> 解析实体类型后合成与注解路径同构的
 /// <see cref="TableModel"/>，复用 RowFactory/CommandFactory/Migration/Registry 发射器。</para>
-/// <para>Spike 范围：最小 JSON 子集（对象/数组/字符串/布尔/null），零第三方依赖（Roslyn
-/// 分析器宿主对 System.Text.Json 的加载不可控），不实现 crest.4 全量能力。</para></summary>
+/// <para>协议契约（F02）：根对象必须携带整数 <c>schemaVersion</c>（当前唯一受支持版本 = 1）；
+/// 任何未知字段、重复 JSON key、非法语法、不支持的版本一律 PALORM060 fail-closed，
+/// 不静默忽略。JSON 解析为手写最小子集（对象/数组/字符串/整数/布尔/null），零第三方依赖
+/// （Roslyn 分析器宿主对 System.Text.Json 的加载不可控）。</para></summary>
 internal sealed record ExternalEntitySpec(
     string TypeName,
     string TableName,
@@ -31,9 +33,20 @@ internal sealed record ExternalMappingParseResult(
         => new(default, new EquatableArray<string>(new[] { error }));
 }
 
+/// <summary>协议当前唯一受支持的 schema 版本（F02）。任何变更映射语法的演进必须递增。</summary>
+internal static class ExternalMappingSchema
+{
+    public const int CurrentVersion = 1;
+}
+
 /// <summary>最小 JSON 解析器——仅覆盖外部映射声明所需语法子集。</summary>
 internal static class ExternalMappingParser
 {
+    private static readonly string[] RootMemberNames = ["schemaVersion", "entities"];
+    private static readonly string[] EntityMemberNames =
+        ["type", "table", "key", "factory", "tenantAware", "softDelete", "columns"];
+    private static readonly string[] ColumnMemberNames = ["property", "column"];
+
     public static ExternalMappingParseResult Parse(string fileName, string? text)
     {
         if (text is null)
@@ -45,6 +58,14 @@ internal static class ExternalMappingParser
             reader.EnsureEnd();
             if (root is not JsonObject rootObject)
                 return ExternalMappingParseResult.Failed($"{fileName}: root must be a JSON object");
+            RejectUnknownMembers(rootObject, fileName, RootMemberNames);
+            if (!rootObject.TryGet("schemaVersion", out JsonValue versionValue)
+                || versionValue is not JsonNumber versionNumber)
+                return ExternalMappingParseResult.Failed(
+                    $"{fileName}: missing required integer property 'schemaVersion' (supported: {ExternalMappingSchema.CurrentVersion})");
+            if (versionNumber.Value != ExternalMappingSchema.CurrentVersion)
+                return ExternalMappingParseResult.Failed(
+                    $"{fileName}: unsupported schemaVersion {versionNumber.Value} (supported: {ExternalMappingSchema.CurrentVersion})");
             if (!rootObject.TryGet("entities", out JsonValue entitiesValue) || entitiesValue is not JsonArray entitiesArray)
                 return ExternalMappingParseResult.Failed($"{fileName}: missing required array property 'entities'");
 
@@ -72,12 +93,30 @@ internal static class ExternalMappingParser
         }
     }
 
+    /// <summary>F02：未知字段一律拒绝——协议没有表达能力的能力（自增、Computed、Converter 等）
+    /// 只能以拼写错误或越界意图出现；静默忽略会让声明者的预期与生成的映射悄悄分叉。</summary>
+    private static void RejectUnknownMembers(JsonObject obj, string prefix, string[] allowed)
+    {
+        foreach (KeyValuePair<string, JsonValue> member in obj.Members)
+        {
+            bool known = false;
+            foreach (string name in allowed)
+            {
+                if (string.Equals(member.Key, name, StringComparison.Ordinal)) { known = true; break; }
+            }
+            if (!known)
+                throw new FormatException($"{prefix}: unknown property '{member.Key}'");
+        }
+    }
+
     private static bool TryReadEntity(
         string fileName, int index, JsonObject entity,
         out ExternalEntitySpec? spec, out string? error)
     {
         spec = null;
         string prefix = $"{fileName}: entities[{index}]";
+        try { RejectUnknownMembers(entity, prefix, EntityMemberNames); }
+        catch (FormatException ex) { error = ex.Message; return false; }
         if (!TryGetString(entity, "type", prefix, out string? type, out error)) return false;
         if (!TryGetString(entity, "table", prefix, out string? table, out error)) return false;
         if (!TryGetString(entity, "key", prefix, out string? key, out error)) return false;
@@ -98,6 +137,8 @@ internal static class ExternalMappingParser
                 error = $"{prefix}.columns[{c}] must be an object";
                 return false;
             }
+            try { RejectUnknownMembers(column, $"{prefix}.columns[{c}]", ColumnMemberNames); }
+            catch (FormatException ex) { error = ex.Message; return false; }
             if (!TryGetString(column, "property", $"{prefix}.columns[{c}]", out string? property, out error)) return false;
             if (!TryGetOptionalString(column, "column", $"{prefix}.columns[{c}]", out string? columnName, out error)) return false;
             columns.Add(new ExternalColumnSpec(property, columnName ?? property));
@@ -194,6 +235,12 @@ internal static class ExternalMappingParser
         public readonly bool Value = value;
     }
 
+    /// <summary>整数标量（F02：schemaVersion 专用）。小数/指数形态不属于协议文法，按语法错误拒绝。</summary>
+    private sealed class JsonNumber(long value) : JsonValue
+    {
+        public readonly long Value = value;
+    }
+
     private sealed class JsonNull : JsonValue
     {
         public static readonly JsonNull Instance = new();
@@ -216,6 +263,7 @@ internal static class ExternalMappingParser
                 't' => ParseLiteral("true", new JsonBool(true)),
                 'f' => ParseLiteral("false", new JsonBool(false)),
                 'n' => ParseLiteral("null", JsonNull.Instance),
+                '-' or >= '0' and <= '9' => ParseNumber(),
                 _ => throw Error($"unexpected character '{c}'")
             };
         }
@@ -237,6 +285,13 @@ internal static class ExternalMappingParser
                 SkipWhitespace();
                 if (Peek() != '"') throw Error("expected property name string");
                 string name = ParseString();
+                // F02：重复 JSON key 一律拒绝——解析器取首值会静默丢弃后者，
+                // 与声明者的书写预期分叉（典型于合并冲突残留）。
+                foreach (KeyValuePair<string, JsonValue> existing in result.Members)
+                {
+                    if (string.Equals(existing.Key, name, StringComparison.Ordinal))
+                        throw Error($"duplicate property '{name}'");
+                }
                 SkipWhitespace();
                 Expect(':');
                 JsonValue value = ParseValue();
@@ -264,6 +319,22 @@ internal static class ExternalMappingParser
                 if (next == ']') { _position++; return result; }
                 throw Error("expected ',' or ']' in array");
             }
+        }
+
+        private JsonNumber ParseNumber()
+        {
+            int start = _position;
+            if (Peek() == '-') _position++;
+            int digitsStart = _position;
+            while (_position < text.Length && text[_position] >= '0' && text[_position] <= '9') _position++;
+            if (_position == digitsStart) throw Error("expected integer digits");
+            if (_position < text.Length && (text[_position] == '.' || text[_position] == 'e' || text[_position] == 'E'))
+                throw Error("only integer numbers are supported by this protocol");
+            string token = text.Substring(start, _position - start);
+            if (!long.TryParse(token, System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out long value))
+                throw Error($"integer out of range: '{token}'");
+            return new JsonNumber(value);
         }
 
         private string ParseString()

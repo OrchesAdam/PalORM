@@ -56,6 +56,9 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                 "PalORM.TableAttribute",
                 predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,  // r15-N1：analyzer 含 record，生成器漏收致 [Table] record 静默跳过
                 transform: static (ctx, _) => TableModel.FromContext(ctx))
+            // F03（crest.4）：属性路径与外部映射路径共用同一 TableModel 校验权威——
+            // 结构不变量失败转 PALORM045 兜底（与分析器规则被抑制时的既有失败面一致）。
+            .Select(static (r, _) => ValidateModelResult(r))
             .WithComparer(EqualityComparer<EntityModelResult>.Default);
 
         var tableModels = entityModels
@@ -66,12 +69,12 @@ public sealed class PalORMGenerator : IIncrementalGenerator
             // WithComparer 让管道用值相等判断，提高增量缓存命中率（大项目构建时间进一步降低）。
             .WithComparer(EqualityComparer<TableModel>.Default);
 
-        // ── 外部映射声明（P4a S-A0.1 Spike）──
+        // ── 外部映射声明（P4a crest.4）──
         // 真实框架基类聚合无法携带 [Table]/[Key]/[Column] 注解（基类属性在框架程序集、
         // 领域项目不引用 ORM）。消费者程序集以 AdditionalFiles JSON 声明映射，生成器经
-        // Compilation.GetTypeByMetadataName 解析实体后合成与注解路径同构的 TableModel。
-        // Spike 取舍：Combine(CompilationProvider) 使该分支随编译输入变化重跑（非增量），
-        // 换来符号解析能力；crest.4 正式设计另行收敛。
+        // Compilation.GetTypeByMetadataName 解析实体后合成与注解路径同构的 TableModel，
+        // 并经 TableModelValidator 共享校验（F03）。Combine(CompilationProvider) 使该分支
+        // 随编译输入变化重跑（非增量），换来符号解析能力。
         var externalModels = context.AdditionalTextsProvider
             .Where(static text => text.Path.EndsWith(".palorm-mapping.json", StringComparison.OrdinalIgnoreCase))
             .Collect()
@@ -303,6 +306,15 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                     AutoTaggingEmitter.Generate(AutoTaggingEmitter.ExtractTargets(
                         tuple.Left.Right, tuple.Right, spc.CancellationToken)));
             });
+    }
+
+    /// <summary>F03（crest.4）：属性模型经共享校验权威过滤——失败转 PALORM045 兜底形态。</summary>
+    private static EntityModelResult ValidateModelResult(EntityModelResult result)
+    {
+        if (result.Model is null) return result;
+        EquatableArray<string> errors = TableModelValidator.Validate(result.Model);
+        if (errors.AsSpan().Length == 0) return result;
+        return EntityModelResult.Skipped(result.Model.EntityTypeName, string.Join("; ", errors.ToArray()));
     }
 
     internal static string CreateStableHintName(string prefix, string symbolIdentity)

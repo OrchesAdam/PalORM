@@ -102,27 +102,20 @@ internal static class RowFactoryEmitter
         return sb.ToString();
     }
 
-    /// <summary>P4a S-A0.1 Spike：StaticFactory 物化——按声明参数名（忽略大小写）绑定到列 ordinal。
-    /// 参数与列的双向完整匹配由 <see cref="ExternalMappingBuilder"/> 在模型合成期保证。</summary>
+    /// <summary>P4a 物化（F01，crest.4）：StaticFactory 调用——按已解析的
+    /// <see cref="FactoryParameterBinding"/>（参数名, 列 ordinal）发射命名实参。
+    /// 双射与类型匹配由外部映射合成期 + TableModelValidator 保证，本方法不做重解析。</summary>
     private static void AppendStaticFactoryMaterialization(System.Text.StringBuilder sb, TableModel model)
     {
-        var ordinalByName = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
-        int index = 0;
-        foreach (var col in model.Columns)
-        {
-            ordinalByName[col.PropertyName] = index;
-            index++;
-        }
-
-        string[] parameterNames = model.FactoryParameterNames!.Value.ToArray();
+        FactoryParameterBinding[] bindings = model.FactoryBindings!.Value.ToArray();
         sb.AppendLine($"        return {model.EntityTypeName}.{model.FactoryMethodName}(");
-        for (int i = 0; i < parameterNames.Length; i++)
+        for (int i = 0; i < bindings.Length; i++)
         {
-            string parameterName = parameterNames[i];
-            int ordinal = ordinalByName[parameterName];
-            string readCall = GetReadExpression(model.Columns.AsSpan()[ordinal], ordinal, model.GeneratedTypeSuffix);
-            string suffix = i == parameterNames.Length - 1 ? ");" : ",";
-            sb.AppendLine($"            {parameterName}: {readCall}{suffix}");
+            FactoryParameterBinding binding = bindings[i];
+            string readCall = GetReadExpression(
+                model.Columns.AsSpan()[binding.ColumnOrdinal], binding.ColumnOrdinal, model.GeneratedTypeSuffix);
+            string suffix = i == bindings.Length - 1 ? ");" : ",";
+            sb.AppendLine($"            {binding.ParameterName}: {readCall}{suffix}");
         }
     }
 

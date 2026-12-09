@@ -18,10 +18,14 @@ internal sealed record TableModel(
     EquatableArray<ColumnModel> Columns,
     EquatableArray<IndexModel> Indexes,
     EquatableArray<ForeignKeyModel> ForeignKeys,
-    // P4a S-A0.1 Spike：外部映射声明的物化策略——null 走对象初始化器（既有行为）；
-    // 非 null 时 RowFactory 改为调用该静态工厂，参数按名称（忽略大小写）绑定到列。
+    // P4a 物化策略：null 走对象初始化器（既有行为）；非 null 时 RowFactory 改为调用
+    // 该静态工厂。F01（crest.4）：参数↔列的绑定在模型合成期解析为
+    // (ParameterName, ColumnOrdinal) 双射，Emitter 直接按 ordinal 取值，不再按名重解析。
     string? FactoryMethodName = null,
-    EquatableArray<string>? FactoryParameterNames = null)
+    EquatableArray<FactoryParameterBinding>? FactoryBindings = null,
+    // F03（crest.4）：模型来源——外部映射声明合成的模型不得静默携带协议无法表达的能力
+    // （自增/并发令牌/Computed/Converter/OwnedJson/索引/外键），由 TableModelValidator 显式拒绝。
+    bool IsExternalMapping = false)
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -592,6 +596,12 @@ internal sealed record ProjectionModel(
             new EquatableArray<ColumnModel>(columns.ToArray())));
     }
 }
+
+/// <summary>F01（crest.4）：静态工厂参数 → 列 ordinal 的已解析绑定。
+/// <para>双射（每个参数恰配一列、每列恰被一参数消费）与 CLR 类型/可空性严格匹配在
+/// 外部映射合成期（ExternalMappingBuilder）判定；Emitter 只按 ordinal 读取，不再做
+/// 名称匹配——绑定语义单源，杜绝发射期重解析与合成期判定漂移。</para></summary>
+internal sealed record FactoryParameterBinding(string ParameterName, int ColumnOrdinal);
 
 /// <summary>投影模型提取结果——与 EntityModelResult 同分工（PALORM045 兜底覆盖失败面）。</summary>
 internal sealed record ProjectionModelResult(
