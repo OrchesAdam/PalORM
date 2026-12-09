@@ -41,8 +41,10 @@
 
     <!-- NuGet 包版本（中央管理，避免 6 个 src csproj 各自硬编码漂移）。
          只设 Version；FileVersion/AssemblyVersion 让 MSBuild 默认派生（避免补丁版强名称漂移）。
-         CrestCreates fork：7.1.0-crest.1 预发布线（基线 6360a997），tag crest/7.1.0-crest.1。 -->
-    <Version>7.1.0-crest.1</Version>
+         CrestCreates fork：7.1.0-crest.4 正式发布线（G4a-0 冻结正式化）。此前 crest.1–3 均以
+         -p:Version 覆盖打包、本属性长期停留 crest.1，导致生成代码 GeneratedCode 元数据版本
+         与包版本漂移（F05 修正：此后包版本与 PalORMVersionInfo 同源于本属性）。 -->
+    <Version>7.1.0-crest.4</Version>
 
     <!-- NuGet.org 展示元数据（指向仓库与变更日志，包页可点击） -->
     <PackageProjectUrl>https://github.com/yuebo119/PalORM</PackageProjectUrl>
