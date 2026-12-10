@@ -8,14 +8,14 @@ public sealed partial class DataSession<TProvider>
     where TProvider : IDbProvider
 {
     /// <summary>见 DataSession 主文档。（R4 预热包装同 GetAsync。）</summary>
-    public ValueTask<long> CountAsync<T>(FormattableString? where = null, CancellationToken ct = default) where T : class, new()
+    public ValueTask<long> CountAsync<T>(FormattableString? where = null, CancellationToken ct = default) where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
         return CountEntryAsync<T>(where, ct);
     }
 
-    private async ValueTask<long> CountEntryAsync<T>(FormattableString? where, CancellationToken ct) where T : class, new()
+    private async ValueTask<long> CountEntryAsync<T>(FormattableString? where, CancellationToken ct) where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         // 刀1（2026-10-13 二轮）：表名/features 走合并视图静态缓存（原 TableNames + EntityFeatures
@@ -101,7 +101,7 @@ public sealed partial class DataSession<TProvider>
     /// 原值形态与 T4/PG-5 逐位一致），不另立第二真源。</summary>
     private (string FilterOnlySql, string WherePrefix) BuildCountComposed<T>(
         EntityRuntimeInfo info, string baseSql)
-        where T : class, new()
+        where T : class
     {
         string filter = GetDefaultFilterForms<T>(info.Features).Condition;
         return (baseSql + " WHERE " + filter, baseSql + " WHERE " + filter + " AND (");
@@ -112,14 +112,14 @@ public sealed partial class DataSession<TProvider>
     /// 引擎命中首行即短路，不做聚合计数与结果集读取。相比 <c>CountAsync(...) &gt; 0</c> 省一次
     /// 聚合，相比 <c>FirstOrDefaultAsync</c> 不物化整行。</para>
     /// <para><b>标量为 null 是合法结果</b>（无匹配行），与 COUNT 的 null 视为驱动异常相反。</para></summary>
-    public ValueTask<bool> AnyAsync<T>(FormattableString? where = null, CancellationToken ct = default) where T : class, new()
+    public ValueTask<bool> AnyAsync<T>(FormattableString? where = null, CancellationToken ct = default) where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             _operationState.PrewarmCurrentOperationOwner();
         return AnyEntryAsync<T>(where, ct);
     }
 
-    private async ValueTask<bool> AnyEntryAsync<T>(FormattableString? where, CancellationToken ct) where T : class, new()
+    private async ValueTask<bool> AnyEntryAsync<T>(FormattableString? where, CancellationToken ct) where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         EntityRuntimeInfo info = GetEntityInfo<T>();
@@ -186,7 +186,7 @@ public sealed partial class DataSession<TProvider>
     /// where 形态由 WherePrefix 拼用户条件后再补 LIMIT 1。</summary>
     private (string FilterOnlySql, string WherePrefix) BuildAnyComposed<T>(
         EntityRuntimeInfo info, string baseSql)
-        where T : class, new()
+        where T : class
     {
         string filter = GetDefaultFilterForms<T>(info.Features).Condition;
         return (baseSql + " WHERE " + filter + " LIMIT 1", baseSql + " WHERE " + filter + " AND (");
@@ -200,7 +200,7 @@ public sealed partial class DataSession<TProvider>
     // 每操作新会话 = 新 AsyncLocal 实例键 → EC map 无界增长 → O(N²)。
     private async ValueTask<object?> ExecuteAggregateScalarAsync<T>(
         string function, FormattableString expression, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         // 刀1：表名/features 走合并视图；刀2：事务单次取用。
@@ -222,13 +222,13 @@ public sealed partial class DataSession<TProvider>
     }
 
     /// <summary>SUM 聚合。空表/全过滤时 SUM 返回 NULL——与 Max/Min 一致返回 0（ITM-408）。</summary>
-    public ValueTask<decimal> SumAsync<T>(FormattableString expression, CancellationToken ct = default) where T : class, new()
+    public ValueTask<decimal> SumAsync<T>(FormattableString expression, CancellationToken ct = default) where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
         return SumEntryAsync<T>(expression, ct);
     }
 
-    private async ValueTask<decimal> SumEntryAsync<T>(FormattableString expression, CancellationToken ct) where T : class, new()
+    private async ValueTask<decimal> SumEntryAsync<T>(FormattableString expression, CancellationToken ct) where T : class
     {
         object? r = await ExecuteAggregateScalarAsync<T>("SUM", expression, ct).ConfigureAwait(false);
         return r is null or DBNull ? 0m : Convert.ToDecimal(r, System.Globalization.CultureInfo.InvariantCulture);
@@ -237,39 +237,39 @@ public sealed partial class DataSession<TProvider>
     /// <summary>MAX 聚合。TValue 限 IConvertible 基元类型（数值/字符串/DateTime）；
     /// Guid/DateOnly/枚举等经 Convert.ChangeType 会抛 InvalidCastException。
     /// TValue 可为可空值类型（如 int?）——底层类型解包见 <see cref="ConvertScalar{T}"/>（ITM-711）。</summary>
-    public ValueTask<TValue?> MaxAsync<T, TValue>(FormattableString expression, CancellationToken ct = default) where T : class, new()
+    public ValueTask<TValue?> MaxAsync<T, TValue>(FormattableString expression, CancellationToken ct = default) where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
         return MaxEntryAsync<T, TValue>(expression, ct);
     }
 
-    private async ValueTask<TValue?> MaxEntryAsync<T, TValue>(FormattableString expression, CancellationToken ct) where T : class, new()
+    private async ValueTask<TValue?> MaxEntryAsync<T, TValue>(FormattableString expression, CancellationToken ct) where T : class
     {
         object? r = await ExecuteAggregateScalarAsync<T>("MAX", expression, ct).ConfigureAwait(false);
         return r is null or DBNull ? default : ConvertScalar<TValue>(r);
     }
 
     /// <summary>MIN 聚合。TValue 限制同 MaxAsync。</summary>
-    public ValueTask<TValue?> MinAsync<T, TValue>(FormattableString expression, CancellationToken ct = default) where T : class, new()
+    public ValueTask<TValue?> MinAsync<T, TValue>(FormattableString expression, CancellationToken ct = default) where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
         return MinEntryAsync<T, TValue>(expression, ct);
     }
 
-    private async ValueTask<TValue?> MinEntryAsync<T, TValue>(FormattableString expression, CancellationToken ct) where T : class, new()
+    private async ValueTask<TValue?> MinEntryAsync<T, TValue>(FormattableString expression, CancellationToken ct) where T : class
     {
         object? r = await ExecuteAggregateScalarAsync<T>("MIN", expression, ct).ConfigureAwait(false);
         return r is null or DBNull ? default : ConvertScalar<TValue>(r);
     }
 
     /// <summary>AVG 聚合。空表/全过滤时 AVG 返回 NULL——与 Max/Min 一致返回 0（ITM-408）。</summary>
-    public ValueTask<double> AvgAsync<T>(FormattableString expression, CancellationToken ct = default) where T : class, new()
+    public ValueTask<double> AvgAsync<T>(FormattableString expression, CancellationToken ct = default) where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
         return AvgEntryAsync<T>(expression, ct);
     }
 
-    private async ValueTask<double> AvgEntryAsync<T>(FormattableString expression, CancellationToken ct) where T : class, new()
+    private async ValueTask<double> AvgEntryAsync<T>(FormattableString expression, CancellationToken ct) where T : class
     {
         object? r = await ExecuteAggregateScalarAsync<T>("AVG", expression, ct).ConfigureAwait(false);
         return r is null or DBNull ? 0d : Convert.ToDouble(r, System.Globalization.CultureInfo.InvariantCulture);
@@ -448,7 +448,7 @@ public sealed partial class DataSession<TProvider>
         FormattableString sql,
         bool readFromReplica = false,
         CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(sql);
         return QueryAsyncEnumerableCore<T>(sql, readFromReplica, ct);
@@ -458,7 +458,7 @@ public sealed partial class DataSession<TProvider>
         FormattableString sql,
         bool readFromReplica,
         [EnumeratorCancellation] CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterReadOnly();
         // 原生 SQL 可能改写连接态（PRAGMA/会话设置）——通知 Provider 标脏，池化/下一会话复位。
@@ -556,7 +556,7 @@ public sealed partial class DataSession<TProvider>
     /// 原实现每次操作再走一次 <see cref="GetEntityInfo{T}"/> 静态槽读取；热路径（GetByKey/Delete
     /// 的复用槽晋升与新建路径）全部改经本重载，省一次泛型静态访问。</summary>
     private static void BindGeneratedKeyParameter<T>(EntityRuntimeInfo info, DbCommand cmd, object key)
-        where T : class, new()
+        where T : class
     {
         if (info.BindDelete is { } binder)
         {
@@ -568,7 +568,7 @@ public sealed partial class DataSession<TProvider>
             $"Type '{typeof(T).Name}' has no generated key binder.");
     }
 
-    private static string GetPkColumn<T>() where T : class, new()
+    private static string GetPkColumn<T>() where T : class
     {
         if (PalORM_Runtime.PkColumns.TryGetValue(typeof(T), out string? pk))
             return pk;
@@ -583,14 +583,14 @@ public sealed partial class DataSession<TProvider>
     /// 避免 <c>SELECT *</c>（依赖物理表列序）——请显式 <c>SELECT col1, col2, ...</c> 按实体声明序列出，
     /// 或使用列序由编译期保证的 <c>From&lt;T&gt;()</c> 查询。见 ADR-A。</para></summary>
     public ValueTask<List<T>> QueryAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         if (_operationState.CompletedOps >= SessionOperationState.PrewarmThreshold) _operationState.PrewarmCurrentOperationOwner();
         return QueryEntryAsync<T>(sql, readFromReplica, ct);
     }
 
     private async ValueTask<List<T>> QueryEntryAsync<T>(FormattableString sql, bool readFromReplica, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         try
         {
@@ -714,7 +714,7 @@ public sealed partial class DataSession<TProvider>
 
     /// <summary>ADR-A 首行列名校验：结果列名与实体声明序列名不匹配即抛异常，
     /// 把"同型列静默交换数据"变为明确失败。仅首行执行，热路径零开销。</summary>
-    private void ValidateColumnOrder<T>(DbDataReader reader) where T : class, new()
+    private void ValidateColumnOrder<T>(DbDataReader reader) where T : class
         => ColumnOrderValidator.Validate<T>(reader, _options.ValidateQueryColumnOrder);
 
     /// <summary>直查首行——无结果抛 InvalidOperationException。
@@ -722,7 +722,7 @@ public sealed partial class DataSession<TProvider>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Bugprone", "S1751",
         Justification = "「循环内 return」是有意为之的流式首行模式——取首行后立即跳出并释放 reader。")]
     public async ValueTask<T> QueryFirstAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         await foreach (T row in QueryAsyncEnumerable<T>(sql, readFromReplica, ct).ConfigureAwait(false))
             return row;
@@ -735,7 +735,7 @@ public sealed partial class DataSession<TProvider>
     /// 多于 1 行时报告 "at least 2" 而非精确总数。</para>
     /// <para><b>ITM-700 警告</b>：原始 SQL 入口，默认过滤（[SoftDelete]/[TenantAware]）不适用（同 QueryAsync 契约）。</para></summary>
     public async ValueTask<T> QuerySingleAsync<T>(FormattableString sql, bool readFromReplica = false, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         int count = 0;
         T single = default!;

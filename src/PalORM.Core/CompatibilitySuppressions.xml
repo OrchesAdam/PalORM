@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
+<Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0021</DiagnosticId>
+    <Target>M:PalORM.IDbProvider.BulkInsertAsync``1(System.Data.Common.DbConnection,System.Data.Common.DbTransaction,System.Collections.Generic.IReadOnlyList{``0},System.Int32,System.Int32,System.Threading.CancellationToken,System.Data.IsolationLevel)``0:new()</Target>
+    <Left>lib/net11.0/PalORM.Core.dll</Left>
+    <Right>lib/net11.0/PalORM.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+</Suppressions>

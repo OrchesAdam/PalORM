@@ -196,5 +196,9 @@ public sealed class QueryMetricsTests
         await Assert.That(outcomes).Contains("cancelled");
     }
 
+    // P4a RMC（CrestCreates#197）：GenericConstraintArgument 证据缺失后 CA1812 误报；
+    // 本类为「未注册结果类型」负样本哨兵，按设计不实例化。
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+        Justification = "P4a RMC: constraint-based instantiability hint removed; sentinel type is intentionally uninstantiated.")]
     private sealed class UnregisteredResult;
 }

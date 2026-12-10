@@ -32,7 +32,7 @@ public sealed partial class DataSession<TProvider>
     private MigrationResult? _lastMigrationResult;
 
     /// <summary>见 DataSession 主文档。</summary>
-    public async ValueTask<List<string>> ValidateSchemaAsync<T>(CancellationToken ct = default) where T : class, new()
+    public async ValueTask<List<string>> ValidateSchemaAsync<T>(CancellationToken ct = default) where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         List<string> issues = [];

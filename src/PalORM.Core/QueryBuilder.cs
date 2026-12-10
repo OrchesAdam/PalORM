@@ -37,7 +37,7 @@ internal interface IQuerySessionResilience
 /// <para><b>为什么是 struct</b>: class 方案每次 From&lt;T&gt;() 都会分配堆内存，高 QPS 下增加 GC 压力。</para>
 /// <para><b>为什么执行方法在扩展类</b>: struct 的 async 实例方法会装箱，静态扩展方法可避免该分配。</para>
 /// <para><b>写时复制</b>: struct 复制后共享子句/参数列表；每次追加子句都创建独立副本，任意时点复制的分支互不污染。</para></summary>
-public struct QueryBuilder<T> where T : class, new()
+public struct QueryBuilder<T> where T : class
 {
     // v4.1 极致降内存：引用 ParameterNameCache 消除每次 $"@p{N}" 插值分配
     internal static string GetParameterName(int index) => ParameterNameCache.GetName(index);
@@ -557,15 +557,15 @@ public struct QueryBuilder<T> where T : class, new()
     }
 
     /// <summary>INNER JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
-    public QueryBuilder<T> InnerJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
+    public QueryBuilder<T> InnerJoin<TJoin>(FormattableString onClause) where TJoin : class
         => AddJoin<TJoin>("INNER", onClause);
 
     /// <summary>LEFT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
-    public QueryBuilder<T> LeftJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
+    public QueryBuilder<T> LeftJoin<TJoin>(FormattableString onClause) where TJoin : class
         => AddJoin<TJoin>("LEFT", onClause);
 
     /// <summary>RIGHT JOIN 已注册实体 TJoin 的表，ON 条件参数化绑定。TJoin 需有 [Table] 且经源生成器注册。</summary>
-    public QueryBuilder<T> RightJoin<TJoin>(FormattableString onClause) where TJoin : class, new()
+    public QueryBuilder<T> RightJoin<TJoin>(FormattableString onClause) where TJoin : class
         => AddJoin<TJoin>("RIGHT", onClause);
 
     /// <summary>追加 GROUP BY 分组列。重复调用追加多列；列名带表限定，JOIN 下不产生 ambiguous column。</summary>
@@ -641,7 +641,7 @@ public struct QueryBuilder<T> where T : class, new()
 
     /// <summary>按外键/主键 INNER JOIN 已注册子实体 TChild 的表。仅生成 JOIN 子句，不装配导航对象。</summary>
     public QueryBuilder<T> Include<TChild>(Expression<Func<T, object?>> fk,
-        Expression<Func<TChild, object?>> pk) where TChild : class, new()
+        Expression<Func<TChild, object?>> pk) where TChild : class
     {
         string childTable = GetRegisteredTableName(typeof(TChild));
         // ITM-515: With(CTE) 后 FROM 已切 CTE 名，JOIN ON 右端须与 GetQualifiedColumnName 一致用
@@ -659,8 +659,8 @@ public struct QueryBuilder<T> where T : class, new()
     public QueryBuilder<T> ThenInclude<TGrandChild, TParent>(
         Expression<Func<TGrandChild, object?>> grandChildKey,
         Expression<Func<TParent, object?>> parentKey)
-        where TGrandChild : class, new()
-        where TParent : class, new()
+        where TGrandChild : class
+        where TParent : class
     {
         string grandChildTable = GetRegisteredTableName(typeof(TGrandChild));
         string parentTable = GetRegisteredTableName(typeof(TParent));
@@ -1502,7 +1502,7 @@ public struct QueryBuilder<T> where T : class, new()
         => FormattableSqlFormatter.FormatCached(sql.Format, baseIndex, sql.ArgumentCount, dialect);
 
     private QueryBuilder<T> AddJoin<TJoin>(string joinType, FormattableString onClause)
-        where TJoin : class, new()
+        where TJoin : class
     {
         ArgumentNullException.ThrowIfNull(onClause);  // ITM-664
         string joinTable = GetRegisteredTableName(typeof(TJoin));
@@ -2086,7 +2086,7 @@ internal readonly record struct QueryBuilderServices<T>(
     Action<DbConnection>? MarkConnectionStateUnknown = null,
     bool SyncRowRead = false,
     bool SyncIo = false)
-    where T : class, new();
+    where T : class;
 
 /// <summary>QueryBuilder 构造上下文——把 Services + 连接 + 表元数据 + 读路由 + 缓存全部聚合。
 /// 用 record struct 而非 class：仅用于构造期传参，生命周期不超出 ctor；作为 class 时
@@ -2102,7 +2102,7 @@ internal readonly record struct QueryBuilderContext<T>(
     bool ValidateColumnOrder = false,
     Func<ValueTask>? ReadConnInvalidator = null,
     Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
-    ReusableQuerySlot? QuerySlot = null) where T : class, new();
+    ReusableQuerySlot? QuerySlot = null) where T : class;
 
 /// <summary>F2a（2026-11-06）：BuildSql 命中必走的「表名限定列清单」缓存，迁自
 /// <c>DataSessionCache.QualifiedSelectColumnsCache</c> 的 (Type, SqlDialect) 字典。
@@ -2120,7 +2120,7 @@ internal readonly record struct QueryBuilderContext<T>(
     Justification = "静态槽按 (T, Dialect) 分片正是本缓存的目的（每闭合类型一份），非跨泛型实例共享事故；与 SqlSlots<T> 同型。")]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2223",
     Justification = "缓存槽字段必须可变（null → 构建值的单次写入）；版本号须经 Interlocked 递增实现测试隔离。仅缓存基础设施读写，无生产可写面；与 SqlSlots<T> 同型。")]
-internal static class QualifiedColumnSlots<T> where T : class, new()
+internal static class QualifiedColumnSlots<T> where T : class
 {
     private sealed class Slot(int version, string value)
     {

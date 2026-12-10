@@ -39,6 +39,10 @@ internal sealed class SessionOperationState
     // 外部事务失效 → 响亮失败；内部事务（BeginTransactionAsync 经 PublishTransaction
     // 登记）完成后的残留 → 保持静默清理（手动 begin→commit→dispose→继续用会话是正常流程）。
     private bool _externalTransaction;
+    /// <summary>P1（OrchesAdam/CrestCreates#197）：事务为受管会话从调用方借入——完成权在调用方，
+    /// 会话释放不等待也不要求事务先收口（<see cref="DisposeAsync"/> 的「活动事务未完结」守卫
+    /// 对此放行）。仅由 AttachManaged 在设置借入事务后置位，会话生命周期内不变。</summary>
+    private bool _managedBorrowedTransaction;
     // 说明：RestoreTransaction 还原目标恒为内部发布的事务或空——WithTransaction 在存在
     // 活动事务时被嵌套守卫拒绝（BeginTransactionCoreAsync），ToPageAsync 仅在无活动事务时
     // 自开并发布。因此收口后无需保存/还原"被覆盖事务的外部性"，复位为 false 即正确。
@@ -537,7 +541,7 @@ internal sealed class SessionOperationState
     }
 
     /// <summary>取会话内上次同实体物化行数（无记录 16）。</summary>
-    internal int GetMaterializedCapacity<T>() where T : class, new()
+    internal int GetMaterializedCapacity<T>() where T : class
     {
         System.Collections.Concurrent.ConcurrentDictionary<Type, int>? dict = _materializedCapacity;
         if (dict is not null && dict.TryGetValue(typeof(T), out int cap))
@@ -551,7 +555,7 @@ internal sealed class SessionOperationState
     /// 重复查询每次付一条字典写。内联槽路径零分配：先写值再发布类型，读侧先读类型。
     /// <para>下调规则见 <see cref="NextCapacityHint"/>；首次记录时与默认取值（16）相同的规模
     /// 不占内联槽，保持「小查询零写入」的既有成本。</para></summary>
-    internal void RecordMaterializedCount<T>(int count) where T : class, new()
+    internal void RecordMaterializedCount<T>(int count) where T : class
     {
         int target = Math.Clamp(count, MinCapacityHint, SqlLimits.MaxMaterializedCapacityHint);
         Type type = typeof(T);
@@ -947,6 +951,17 @@ internal sealed class SessionOperationState
         }
     }
 
+    /// <summary>P1（#197）：标记当前事务为受管会话的借入事务——<see cref="DisposeAsync"/> 不再因
+    /// 「活动事务未完结」拒绝释放（完成权在调用方）。须在借入事务经 <see cref="UseTransaction"/>
+    /// 设入之后、会话发布之前调用。</summary>
+    internal void MarkManagedBorrowedTransaction()
+    {
+        lock (_sync)
+        {
+            _managedBorrowedTransaction = true;
+        }
+    }
+
     internal void PublishTransaction(
         DbTransaction transaction,
         object? operationOwner)
@@ -1012,9 +1027,11 @@ internal sealed class SessionOperationState
             // 形态）不触发"先完成事务"警告——会话释放不能因调用方先行释放事务而崩溃。
             // O4：WithTransaction 流活跃的判定改用真源 _transactionOwner（TCS 惰性化后
             // 原 _activeTransaction 代理在流开始后、首个等待者出现前为 null）。
+            // P1（#197）：受管借入事务放行——完成权在调用方，会话释放不等它收口。
             if (IsTransactionAlive(_transaction)
                 && _transactionOwner is null
-                && !operationOwnsTransaction)
+                && !operationOwnsTransaction
+                && !_managedBorrowedTransaction)
             {
                 // E8-01（2026-11-24）：与 Park 的 P3-19 同型——本方法在取锁前先置 _disposing=1，
                 // 门禁拒绝时必须回滚，否则会话永久停留在「释放中」，此后每次 TryEnterFast 都

@@ -102,6 +102,7 @@
 | 脚本 | 用途 | CI 调用 |
 |------|------|:---:|
 | `test-package-contract.cs` | NuGet 包契约验证（`dotnet run --file` 调用） | ✅ ci.yml aot |
+| `gen-msbuild-incremental-evidence.cs` | MSBuild 层增量构建证据（crest.4 F06，`dotnet run --file` 调用）：包消费冷构建 → 无变更重建须跳过 CoreCompile 且 DLL 哈希不变 → 实体源/映射 JSON 编辑触发重建 → 非法映射 fail-closed（PALORM060）。与 Roslyn 层增量证据（`ExternalMappingIncrementalTests`）分开验收 | 手工 / 发布前 |
 
 ## 一致性套件（Conformance）
 

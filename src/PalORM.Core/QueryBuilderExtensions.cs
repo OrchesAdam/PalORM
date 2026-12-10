@@ -16,7 +16,7 @@ public static class QueryBuilderExtensions
     /// <c>__all__:{userKey}</c>（IgnoreFilters 无论是否有租户 / 租户会话的非 TenantAware 实体，
     /// 全量数据独立命名空间）；未 IgnoreFilters 且无租户的会话（作用域 null）key 原样。
     /// 调用方仍按自己的 userKey 推理缓存，前缀是框架内部命名空间。</summary>
-    private static string EffectiveCacheKey<T>(in QueryBuilder<T> builder) where T : class, new()
+    private static string EffectiveCacheKey<T>(in QueryBuilder<T> builder) where T : class
         => builder._cacheTenantScope is { } scope
             ? $"{scope}:{builder._cacheKey}"
             : builder._cacheKey!;
@@ -49,7 +49,7 @@ public static class QueryBuilderExtensions
         Func<DbConnection, bool, ValueTask>? ReadConnReturner,
         bool SyncRowRead,
         bool SyncIo,
-        IQuerySessionResilience? Session) where T : class, new();
+        IQuerySessionResilience? Session) where T : class;
 
     /// <summary>S4：弹性编排的只读上下文（从 builder 一次投影，helper 状态机不再持有 builder）。</summary>
     internal readonly record struct ResilienceContext(
@@ -123,14 +123,14 @@ public static class QueryBuilderExtensions
     /// <para><b>FLT-5（2026-11-23）</b>：主连接经会话取现值而非用构造期快照——判死重建会替换
     /// 会话的 <c>_conn</c>，快照随之失效；会话缺失（理论上的非 From&lt;T&gt;() 构造）退回快照。</para></summary>
     private static ValueTask<DbConnection> AcquireExecutionConnectionAsync<T>(
-        in QueryExecutionState<T> state, CancellationToken token) where T : class, new()
+        in QueryExecutionState<T> state, CancellationToken token) where T : class
         => state.BoundTransaction is not null
             || (!state.UseReadRoute && !state.OperationState.ParallelReadsEnabled)
             ? AcquirePrimaryConnection(state)
             : state.ReadConnProvider!(token);
 
     private static ValueTask<DbConnection> AcquirePrimaryConnection<T>(in QueryExecutionState<T> state)
-        where T : class, new()
+        where T : class
         => state.Session is { } session
             ? ValueTask.FromResult(session.GetPrimaryConnectionForExecution())
             : ValueTask.FromResult(state.PrimaryConnection);
@@ -156,7 +156,7 @@ public static class QueryBuilderExtensions
             + "拆分需跨方法传递命令所有权与连接健康标记，状态面更大。")]
     private static async Task<List<T>> ExecuteListCoreAsync<T>(
         QueryExecutionState<T> state, string? effectiveCacheKey, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         DbConnection connection = await AcquireExecutionConnectionAsync(state, token).ConfigureAwait(false);
         bool healthy = false;
@@ -226,7 +226,7 @@ public static class QueryBuilderExtensions
     /// <summary>S4：ForEach 单次尝试内核——不物化列表，逐行回调。</summary>
     private static async Task<long> ExecuteForEachCoreAsync<T>(
         QueryExecutionState<T> state, Func<T, CancellationToken, ValueTask> action, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         DbConnection connection = await AcquireExecutionConnectionAsync(state, token).ConfigureAwait(false);
         bool healthy = false;
@@ -264,7 +264,7 @@ public static class QueryBuilderExtensions
     /// <summary>S4：First/Single 单次尝试内核——最多 maxRows 行直读，不建 List。</summary>
     private static async Task<(T? Row, int Rows)> ExecuteRowsCoreAsync<T>(
         QueryExecutionState<T> state, int maxRows, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         DbConnection connection = await AcquireExecutionConnectionAsync(state, token).ConfigureAwait(false);
         bool healthy = false;
@@ -359,7 +359,7 @@ public static class QueryBuilderExtensions
     /// <summary>执行查询并返回全部实体列表。
     /// <para>配置 <c>WithCache</c> 时先查缓存：命中返回新 List，但元素是共享实体实例（浅拷贝契约，见 WithCache 文档）；
     /// 未命中则执行查询并将副本写入缓存。</para></summary>
-    public static ValueTask<List<T>> ToListAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static ValueTask<List<T>> ToListAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class
     {
         // R4（2026-10-12）：读预热（写路径 step16-P1 同型）——Enter 的 AsyncLocal 写落在
         // 调用方持久 EC，体内守卫命中免写（每读省一次 EC 拷贝，探针 readprewarm A/B -72B/op）
@@ -368,7 +368,7 @@ public static class QueryBuilderExtensions
         return ToListEntryAsync(builder, ct);
     }
 
-    private static async ValueTask<List<T>> ToListEntryAsync<T>(QueryBuilder<T> builder, CancellationToken ct) where T : class, new()
+    private static async ValueTask<List<T>> ToListEntryAsync<T>(QueryBuilder<T> builder, CancellationToken ct) where T : class
     {
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
@@ -403,7 +403,7 @@ public static class QueryBuilderExtensions
     public static async ValueTask<long> ForEachAsync<T>(
         this QueryBuilder<T> builder,
         Func<T, CancellationToken, ValueTask> action,
-        CancellationToken ct = default) where T : class, new()
+        CancellationToken ct = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(action);
         using SessionOperationState.SessionOperationLease operationLease =
@@ -419,7 +419,7 @@ public static class QueryBuilderExtensions
         QueryBuilder<T> builder,
         Func<T, CancellationToken, ValueTask> action,
         CancellationToken ct,
-        object? operationOwner = null) where T : class, new()
+        object? operationOwner = null) where T : class
     {
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
@@ -503,7 +503,7 @@ public static class QueryBuilderExtensions
         QueryBuilder<T> builder,
         CancellationToken ct,
         object? operationOwner = null,
-        string? effectiveCacheKey = null) where T : class, new()
+        string? effectiveCacheKey = null) where T : class
     {
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
@@ -622,7 +622,7 @@ public static class QueryBuilderExtensions
     /// <para>G1（2026-10-13 五轮全量重读微项包）：截断族改走 <see cref="ExecuteQueryRowsAsync{T}"/>
     /// 单行物化内核——不再为最多 2 行的结果建 List（约 −56B/次），管线语义（拦截器时序/
     /// 观测性/弹性覆盖/A9 复用槽/截断防护）与 ToListAsync 逐位一致。</para></summary>
-    public static async ValueTask<T> FirstAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static async ValueTask<T> FirstAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class
     {
         T? result = await FirstOrDefaultAsync(builder, ct).ConfigureAwait(false);
         return result ?? throw new InvalidOperationException("Sequence contains no elements.");
@@ -630,14 +630,14 @@ public static class QueryBuilderExtensions
 
     /// <summary>返回第一行实体，无结果返回 null。
     /// <para>内部限制 Take(1) 并跳过缓存写入——截断结果写入用户缓存键会导致同键 ToListAsync 静默丢行。</para></summary>
-    public static ValueTask<T?> FirstOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static ValueTask<T?> FirstOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class
     {
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
         return FirstOrDefaultEntryAsync(builder, ct);
     }
 
-    private static async ValueTask<T?> FirstOrDefaultEntryAsync<T>(QueryBuilder<T> builder, CancellationToken ct) where T : class, new()
+    private static async ValueTask<T?> FirstOrDefaultEntryAsync<T>(QueryBuilder<T> builder, CancellationToken ct) where T : class
     {
         var limited = builder;
         limited._take = 1;
@@ -651,7 +651,7 @@ public static class QueryBuilderExtensions
 
     /// <summary>返回恰好一行实体；无结果或多于一行均抛 <see cref="InvalidOperationException"/>。
     /// <para>内部限制 Take(2) 检测多行并跳过缓存写入（同 FirstOrDefaultAsync 的截断防护）。</para></summary>
-    public static async ValueTask<T> SingleAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static async ValueTask<T> SingleAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class
     {
         var limited = builder;
         limited._take = 2;
@@ -664,7 +664,7 @@ public static class QueryBuilderExtensions
 
     /// <summary>返回至多一行实体：无结果返回 null，多于一行抛 <see cref="InvalidOperationException"/>。
     /// <para>内部限制 Take(2) 检测多行并跳过缓存写入（同 FirstOrDefaultAsync 的截断防护）。</para></summary>
-    public static async ValueTask<T?> SingleOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static async ValueTask<T?> SingleOrDefaultAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class
     {
         var limited = builder;
         limited._take = 2;
@@ -688,7 +688,7 @@ public static class QueryBuilderExtensions
             + "单行变体必须保持同一语义结构，抽公共化会为各处引入一层间接（PipelineParityContractTests 的既有取舍）。")]
     private static async ValueTask<(T? Row, int Rows)> ExecuteQueryRowsAsync<T>(
         QueryBuilder<T> builder, int maxRows, CancellationToken ct, object? operationOwner = null)
-        where T : class, new()
+        where T : class
     {
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
@@ -782,7 +782,7 @@ public static class QueryBuilderExtensions
     /// 静默丢弃用户显式设置的子句属危险行为，2026-10-29 由「忽略」改为「拒绝」）；③ 用户先行的
     /// <c>Take()</c> 仍被 pageSize 覆写（r9-S-B/r10-N2 补交付）。</para>
     public static ValueTask<(List<T> Rows, long Total)> ToPageAsync<T, TKey>(this QueryBuilder<T> builder,
-        int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue = default, bool descending = true, CancellationToken ct = default) where T : class, new()
+        int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue = default, bool descending = true, CancellationToken ct = default) where T : class
     {
         if (builder._operationState.CompletedOps >= SessionOperationState.PrewarmThreshold)
             builder._operationState.PrewarmCurrentOperationOwner();
@@ -794,7 +794,7 @@ public static class QueryBuilderExtensions
         Justification = "分页事务骨架（自开/复用、提交/回滚/还原/释放）叠加 PG 无事务批路径与 "
             + "MySQL 事务内批路径分支；拆分需跨方法传递事务生命周期与提交标志，状态面更大。")]
     private static async ValueTask<(List<T> Rows, long Total)> ToPageEntryAsync<T, TKey>(QueryBuilder<T> builder,
-        int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue, bool descending, CancellationToken ct) where T : class, new()
+        int pageSize, Expression<Func<T, TKey>> orderBy, TKey? lastValue, bool descending, CancellationToken ct) where T : class
     {
         using SessionOperationState.SessionOperationLease operationLease =
             builder._operationState.EnterReadOnly();
@@ -947,7 +947,7 @@ public static class QueryBuilderExtensions
     /// 无外部事务、PG 方言、默认隔离（RC）、无拦截器/观测性（三段式编排留在经典路径）、
     /// 非 AsPrepared、连接具备 DbBatch 能力（第三方 PG 方言 Provider 探测失败回退）。</summary>
     private static bool CanUseBatchedPage<T>(QueryBuilder<T> paged, DbTransaction? existingTransaction)
-        where T : class, new()
+        where T : class
         => existingTransaction is null
             && paged._dialect == SqlDialect.PostgreSql
             && paged._isolationLevel is null or System.Data.IsolationLevel.ReadCommitted
@@ -959,7 +959,7 @@ public static class QueryBuilderExtensions
     /// 事务与隔离级别沿用经典路径（RR/RC 快照语义不变），只把两次往返压成一次；拦截器/
     /// 观测性/AsPrepared 在场时回退经典路径（三段式编排留在原处）。</summary>
     private static bool CanUseBatchedPageInTransaction<T>(QueryBuilder<T> paged)
-        where T : class, new()
+        where T : class
         => paged._dialect == SqlDialect.MySql
             && paged._interceptors.Count == 0
             && !paged._tracing && !paged._metrics && !paged._prepared
@@ -995,7 +995,7 @@ public static class QueryBuilderExtensions
     private static async ValueTask<(List<T> Rows, long Total)> ExecuteBatchedPageAsync<T, TKey>(
         QueryBuilder<T> paged, int pageSize, Expression<Func<T, TKey>> orderBy,
         TKey? lastValue, bool descending, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // COUNT 先行构建（键集续页条件尚未注入——与经典路径的构建次序逐位一致，
         // COUNT 不含续页条件是 keyset 语义本体）
@@ -1054,7 +1054,7 @@ public static class QueryBuilderExtensions
         string countSql, IReadOnlyList<DbParameter> countParameters,
         string pageSql, IReadOnlyList<DbParameter> pageParameters,
         DbTransaction? transaction, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         await using DbBatch batch = paged._conn.CreateBatch();
         batch.Transaction = transaction;
@@ -1126,7 +1126,7 @@ public static class QueryBuilderExtensions
     /// <para>ITM-548: 流式多结果集<b>不经过</b> IQueryInterceptor——GridReader 无单一 rowCount，
     /// 异常发生在调用方逐集读取阶段（本方法已返回），单端 OnBefore 会让 begin/end 配对型
     /// 拦截器泄漏。可观测性用 WithTracing/WithMetrics（QueryObservation 随 GridReader.DisposeAsync 收尾）。</para></summary>
-    public static async ValueTask<GridReader> QueryMultipleAsync<T>(this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class, new()
+    public static async ValueTask<GridReader> QueryMultipleAsync<T>(this QueryBuilder<T> builder, FormattableString sql, CancellationToken ct = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(sql);
         // ITM-523: 守卫只统计"用户实质子句"——Tag/TagWithCaller 产生的 Comment 类别与
@@ -1191,7 +1191,7 @@ public static class QueryBuilderExtensions
     /// <summary>构建可观测性追踪点——仅当 tracing 或 metrics 任一启用时创建。
     /// R5（v6.0）：WithMetrics(name) 的业务名贯通全部观测路径（含 ToPage/QueryMultiple/
     /// ExecuteScalar 等经 QueryObservation 的路径——非仅三个直接 Record 调用点）。</summary>
-    private static QueryObservation? StartObservation<T>(QueryBuilder<T> builder, string operation) where T : class, new()
+    private static QueryObservation? StartObservation<T>(QueryBuilder<T> builder, string operation) where T : class
         => builder._tracing || builder._metrics
             ? new QueryObservation(builder._tracing, builder._metrics, operation, builder._dialect.GetName(),
                 builder._metricsName)
@@ -1222,14 +1222,14 @@ public static class QueryBuilderExtensions
 
     /// <summary>构建并执行 UPDATE 语句，返回受影响行数。
     /// <para>要求至少一个 <c>Set</c> 子句；WHERE 段含默认过滤（软删/租户）。写操作恒走主连接，不受 ForRead 影响。</para></summary>
-    public static ValueTask<int> ExecuteNonQueryAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static ValueTask<int> ExecuteNonQueryAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class
         => ExecuteWriteCoreAsync(builder, "update", builder.BuildUpdateSql(), builder.GetUpdateParameterBindings(), ct);
 
     /// <summary>构建并执行 DELETE 语句，返回受影响行数。
     /// <para>至少一个用户 <c>Where</c> 子句是硬要求：默认过滤不计入，表级清空必须显式表达
     /// （守卫见 <c>QueryBuilder{T}.BuildDeleteSql</c>）。WHERE 段自动含软删与租户过滤。
     /// 写操作恒走主连接，不受 ForRead 影响。</para></summary>
-    public static ValueTask<int> ExecuteDeleteAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class, new()
+    public static ValueTask<int> ExecuteDeleteAsync<T>(this QueryBuilder<T> builder, CancellationToken ct = default) where T : class
         => ExecuteWriteCoreAsync(builder, "delete", builder.BuildDeleteSql(), builder.GetDeleteParameterBindings(), ct);
 
     /// <summary>UPDATE 与 DELETE 共用的写执行内核（单一定义点：复用槽、参数就地写、拦截器三段式、
@@ -1241,7 +1241,7 @@ public static class QueryBuilderExtensions
             + "拆分需跨方法传递命令所有权与参数绑定状态。UPDATE 与 DELETE 共用本内核，避免两份热路径。")]
     private static async ValueTask<int> ExecuteWriteCoreAsync<T>(
         QueryBuilder<T> builder, string operation, string sql,
-        IReadOnlyList<ParameterBinding> updateParameters, CancellationToken ct) where T : class, new()
+        IReadOnlyList<ParameterBinding> updateParameters, CancellationToken ct) where T : class
     {
         string provider = builder._dialect.GetName();
         List<IQueryInterceptor> interceptors = builder._interceptors;
@@ -1341,7 +1341,7 @@ public static class QueryBuilderExtensions
         QueryBuilder<T> builder,
         string operation,
         CancellationToken cancellationToken)
-        where T : class, new()
+        where T : class
     {
         string provider = builder._dialect.GetName();
         QueryObservation? observation = builder._tracing || builder._metrics

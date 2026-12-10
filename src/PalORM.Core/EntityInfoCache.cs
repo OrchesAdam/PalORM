@@ -21,7 +21,7 @@ internal static class EntityInfoCache
         Justification = "静态字段按 T 分片正是本缓存的目的（每实体类型一份），非跨泛型实例共享事故。")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2223",
         Justification = "可变静态字段是惰性缓存的语义本体；写入只在注册表查找成功后发生一次（单调不可变前提）。")]
-    internal static class Per<T> where T : class, new()
+    internal static class Per<T> where T : class
     {
         // E8-02（2026-11-24）：元数据与代际必须原子可见。旧实现用两个独立静态字段（Info/Generation），
         // Store 先写 Info 后写 Generation、Get 先读 Info 后读 Generation；并发首次查询可读到
@@ -33,14 +33,14 @@ internal static class EntityInfoCache
     }
 
     /// <summary>读缓存：代际与当前注册表一致才命中（测试/热重载恢复后旧条目自动失效）。</summary>
-    internal static EntityRuntimeInfo? Get<T>() where T : class, new()
+    internal static EntityRuntimeInfo? Get<T>() where T : class
         => Per<T>.Current is { } entry && entry.Generation == PalORM_Runtime.RegistryGeneration
             ? entry.Info
             : null;
 
     /// <summary>静态写入入口（S2696：实例方法不直写静态字段）——仅在注册表查找成功后调用。
     /// 代际随写入记录，注册表恢复后旧条目不会被读回。</summary>
-    internal static void Store<T>(EntityRuntimeInfo info) where T : class, new()
+    internal static void Store<T>(EntityRuntimeInfo info) where T : class
         => Per<T>.Current = new Per<T>.Entry(info, PalORM_Runtime.RegistryGeneration);
 
     /// <summary>每类型行工厂缓存槽（直查族专用）。与 <see cref="Per{T}"/> 分离：直查族

@@ -8,7 +8,7 @@ namespace PalORM;
 public sealed partial class DataSession<TProvider>
 {
     /// <summary>按列子集更新实体——只把指定属性写入 SET，未选中的列保持数据库当前值。
-    /// <para><b>为什么需要</b>：默认 <see cref="UpdateAsync{T}"/> 固定 SET 全部可更新列；
+    /// <para><b>为什么需要</b>：默认 <see cref="UpdateAsync{T}(T, CancellationToken)"/> 固定 SET 全部可更新列；
     /// 宽表（几十列、含大文本/二进制）只改一两列时，整行 SET 会放大网络负载与服务端写放大。
     /// 本 API 复用生成器的 <c>BindUpdate</c> 完成值转换（转换器/OwnedJson/枚举存储形态均同源），
     /// 再裁掉未选中的 SET 参数并重编号——SQL 只引用被改列，未选参数不会发送。</para>
@@ -27,7 +27,7 @@ public sealed partial class DataSession<TProvider>
     /// <returns>受影响行数（带并发令牌时恒为 1，0/非 1 抛并发冲突）。</returns>
     public ValueTask<int> UpdateColumnsAsync<T>(
         T entity, ReadOnlySpan<Expression<Func<T, object?>>> columns, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
         => UpdateColumnsEntryAsync(entity, columns.ToArray(), ct);
 
     /// <summary>单列快捷重载——等价于 <see cref="UpdateColumnsAsync{T}(T, ReadOnlySpan{Expression{Func{T, object?}}}, CancellationToken)"/>
@@ -39,12 +39,12 @@ public sealed partial class DataSession<TProvider>
     /// <returns>受影响行数。</returns>
     public ValueTask<int> UpdateColumnsAsync<T>(
         T entity, Expression<Func<T, object?>> column, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
         => UpdateColumnsEntryAsync(entity, [column], ct);
 
     private async ValueTask<int> UpdateColumnsEntryAsync<T>(
         T entity, Expression<Func<T, object?>>[] columns, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entity);
         ArgumentNullException.ThrowIfNull(columns);
@@ -116,7 +116,7 @@ public sealed partial class DataSession<TProvider>
     /// 去重后按原列序返回（参数顺序 = SET 子句顺序）。</summary>
     private static SortedSet<int> ResolveUpdateColumnSelection<T>(
         CrudPlan plan, Expression<Func<T, object?>>[] columns)
-        where T : class, new()
+        where T : class
     {
         var selected = new SortedSet<int>();
         foreach (Expression<Func<T, object?>> column in columns)
@@ -152,7 +152,7 @@ public sealed partial class DataSession<TProvider>
     /// <see cref="BuildLegacyPartialUpdateSql{T}"/>，覆盖边缘实体形态与旧生成器程序集。</para></summary>
     private static string GetPartialUpdateSql<T>(
         EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected, bool tenantFiltered)
-        where T : class, new()
+        where T : class
     {
         string columnKey = string.Join(",", selected);
         (Type, SqlDialect, string, bool) cacheKey = (typeof(T), TProvider.Dialect, columnKey, tenantFiltered);
@@ -210,7 +210,7 @@ public sealed partial class DataSession<TProvider>
     /// 谓词是 WHERE 的最后一个 <c>AND</c> 分支。列子集不同只改 SET 段，WHERE 文本结构稳定。</para></summary>
     private static string BuildLegacyPartialUpdateSql<T>(
         EntityRuntimeInfo info, CrudPlan plan, SortedSet<int> selected, bool tenantFiltered)
-        where T : class, new()
+        where T : class
     {
         CommandSqlSet sqls = GetCommandSqls<T>();
         string fullSql = sqls.Update;

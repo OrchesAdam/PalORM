@@ -33,7 +33,7 @@ public static class MultiValueBulkInsert
         IReadOnlyList<T> entities,
         BulkContext ctx,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ctx.BatchSize);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ctx.MaxParametersPerStatement);
@@ -216,7 +216,7 @@ public static class MultiValueBulkInsert
         Action<DbCommand, object, int> binder,
         Action<DbParameter[], object, int>? valuesBinder,
         Action<DbParameter[], int>? initInsertParameters,
-        int commandTimeoutSeconds, string typeName, CancellationToken ct) where T : class, new()
+        int commandTimeoutSeconds, string typeName, CancellationToken ct) where T : class
     {
         long total = 0;
         DbCommand batchCmd = conn.CreateCommand();

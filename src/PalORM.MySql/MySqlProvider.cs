@@ -300,7 +300,7 @@ public sealed class MySqlProvider : IDbProvider
     public static async Task<long> BulkInsertAsync<T>(DbConnection conn, DbTransaction? transaction,
         IReadOnlyList<T> entities, int batchSize, int commandTimeoutSeconds, CancellationToken ct,
         System.Data.IsolationLevel isolationLevel = System.Data.IsolationLevel.ReadCommitted)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(conn);
         ArgumentNullException.ThrowIfNull(entities);
@@ -373,7 +373,7 @@ public sealed class MySqlProvider : IDbProvider
     private static async Task<long> FallbackOrRethrowAsync<T>(
         MySqlConnection conn, DbTransaction? transaction, IReadOnlyList<T> entities,
         BulkExecutionSettings settings, Exception exception, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         long rowsWritten = exception is MySqlBulkCopyInserter.BulkCopyPartialFailureException partial
             ? partial.RowsWritten
@@ -503,7 +503,7 @@ public sealed class MySqlProvider : IDbProvider
         IReadOnlyList<T> entities, BulkExecutionSettings settings,
         InsertMetadata entryMetadata,
         CancellationToken ct)  // r6-N2（CA1068 ct 末位）
-        where T : class, new()
+        where T : class
     {
         // MySQL schema=database；当前会话已在连接串指定的库里，表名直接引用。
         // PERF-2.2：引用形态与主键列每类型构建一次（原实现每调用一次 QuoteIdentifier +

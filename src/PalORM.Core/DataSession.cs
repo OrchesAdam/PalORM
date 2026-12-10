@@ -557,6 +557,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 仍走静默清理（手动 begin→commit→继续使用是正常流程）。</para></summary>
     public DataSession<TProvider> UseTransaction(DbTransaction? tran)
     {
+        // P1（#197）：受管会话的事务是借入的固定实例——重绑/清场都会让后续写在借入连接上
+        // 静默脱离调用方事务（包括 UseTransaction(null) 的"回归自动提交"）
+        EnsureNotManaged(nameof(UseTransaction));
         // ITM-606: 先查 disposed——tran.Connection == null 时下方 ReferenceEquals 永远 false，
         // 会遮蔽 SessionOperationState.UseTransaction 中"Cannot use a disposed transaction"的精确消息。
         if (tran is not null && !SessionOperationState.IsTransactionAlive(tran))
@@ -728,11 +731,27 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 失败计数共享同一实例，若需跨会话共享请设 <see cref="DbOptions.CircuitBreakerScope"/> 为
     /// <see cref="CircuitBreakerScope.Process"/>。</para></summary>
     public async ValueTask<T> ExecuteWithResilience<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct = default)
-        => await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        // P1（#197）：受管会话的语句不能安全重放（借入事务内的部分执行无法回滚到语句前状态）——
+        // 单次执行、失败立即透传，不经重试/熔断/总预算包裹
+        if (_managedLease is not null)
+            return await operation(ct).ConfigureAwait(false);
+        return await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    }
 
     /// <summary>使用会话级弹性策略执行操作（无返回值）。</summary>
     public async ValueTask ExecuteWithResilience(Func<CancellationToken, Task> operation, CancellationToken ct = default)
-        => await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        // P1（#197）：同泛型重载——受管模式单次执行
+        if (_managedLease is not null)
+        {
+            await operation(ct).ConfigureAwait(false);
+            return;
+        }
+        await Resilience.ExecuteAsync(operation, ct).ConfigureAwait(false);
+    }
 
     private void UpdateResilience(DbOptions options)
     {
@@ -870,6 +889,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         Volatile.Write(ref _resilience, _poolBaseResilience!);
         _operationState.DiscardPostCommitBackfills();
         _operationState.DefersPostCommitActions = false;
+        // 受管会话永不入池（AttachManaged 构造新实例）；这里复位是防未来路径把
+        // 借入租约随池串味（P1，OrchesAdam/CrestCreates#197）。
+        _managedLease = null;
         await DisposeSessionAddedInterceptorsAsync().ConfigureAwait(false);
         ResetInterceptorsToPoolBase();
         Volatile.Write(ref _lastReturnedTimestamp, Environment.TickCount64);
@@ -942,6 +964,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
     private async Task DisposeCoreAsync()
     {
+        // P1（#197）：受管租约只标记释放——借入的连接/事务归调用方，本方法其余清理面
+        // （拦截器、复用槽、读侧资源）照常执行；_ownsConnection=false 保证不关闭借入连接。
+        _managedLease?.Release();
         // 主异常保留模式：首个清理异常作为主异常抛出，后续异常挂 Exception.Data 不丢弃
         //（与 GridReader/三 Provider 的清理约定一致）。
         Exception? cleanupException = null;
@@ -1091,7 +1116,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
         }
     }
 
-    private static EntityFeatures GetEntityFeatures<T>() where T : class, new()
+    private static EntityFeatures GetEntityFeatures<T>() where T : class
         => PalORM_Runtime.EntityFeatures.GetValueOrDefault(typeof(T), EntityFeatures.None);
 
     // ─── 刀1（2026-10-13 二轮全量重读）：每实体类型 T 的合并元数据单例缓存 ──
@@ -1103,7 +1128,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // 失败不缓存，注册后首查入缓，此后零查找（约 -20ns/次）。
     // 载体在非泛型宿主类 EntityInfoCache 内（S2743：静态缓存按 T 分片是本缓存的目的而非
     // 事故——见该类抑制理由）；写入经静态 Store 方法（S2696）。
-    private static EntityRuntimeInfo GetEntityInfo<T>() where T : class, new()
+    private static EntityRuntimeInfo GetEntityInfo<T>() where T : class
     {
         EntityRuntimeInfo? cached = EntityInfoCache.Get<T>();
         if (cached is not null)
@@ -1116,7 +1141,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
     /// <summary>CRUD 入口的静态视图取用：保留旧入口的 "has no generated CRUD" 错误消息
     /// （投影类型只有行工厂，没有 CRUD 元数据）。冷路径才查一次注册表，命中静态缓存后零查找。</summary>
-    private static EntityRuntimeInfo GetEntityInfoForCrud<T>() where T : class, new()
+    private static EntityRuntimeInfo GetEntityInfoForCrud<T>() where T : class
     {
         if (EntityInfoCache.Get<T>() is { } cached)
             return cached;
@@ -1126,7 +1151,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     }
 
     /// <summary>S1：取注册期投影的 CRUD 引用视图（热路径只持有 8B 引用）。</summary>
-    private static CrudPlan GetCrudPlan<T>(EntityRuntimeInfo info) where T : class, new()
+    private static CrudPlan GetCrudPlan<T>(EntityRuntimeInfo info) where T : class
         => info.Plan
             ?? throw new InvalidOperationException($"Type '{typeof(T).Name}' has no generated CRUD.");
 
@@ -1151,7 +1176,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     // 刀1：热路径调用方已持有 EntityRuntimeInfo.Features 的，经 features 参数重载省一次
     // EntityFeatures 字典查找；无参重载留给批量族等冷调用方（语义同源）。
 
-    private bool HasTenantFilter<T>() where T : class, new()
+    private bool HasTenantFilter<T>() where T : class
         => HasTenantFilter(GetEntityFeatures<T>());
 
     private bool HasTenantFilter(EntityFeatures features)
@@ -1168,7 +1193,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 实例语境，每次调用都分配一个显示类与委托（实测 96B/次），即使缓存命中。未命中才构建并
     /// <c>TryAdd</c>；并发下同键可能被构建多次，但同输入恒同输出，正确性无影响。
     /// 刀1：热路径调用方经 features 参数省一次 EntityFeatures 查找。</summary>
-    private DefaultFilterForms GetDefaultFilterForms<T>(EntityFeatures features) where T : class, new()
+    private DefaultFilterForms GetDefaultFilterForms<T>(EntityFeatures features) where T : class
     {
         bool hasSoftDelete = !_ignoreFilters && (features & EntityFeatures.SoftDelete) != 0;
         bool hasTenant = HasTenantFilter(features);
@@ -1194,11 +1219,11 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
     /// <summary>刀1：features 参数重载（调用方持有合并视图的 Features 时省一次字典查找；
     /// T 保留——透传给 GetDefaultFilterForms 的 (Type, Dialect) 缓存键）。</summary>
-    private string GetDefaultFilterFragment<T>(EntityFeatures features) where T : class, new()
+    private string GetDefaultFilterFragment<T>(EntityFeatures features) where T : class
         => GetDefaultFilterForms<T>(features).AndFragment;
 
     /// <summary>为默认过滤条件绑定参数。任何拼接了 GetDefaultFilter* 结果的命令都必须调用。</summary>
-    private void BindDefaultFilterParameters<T>(DbCommand cmd) where T : class, new()
+    private void BindDefaultFilterParameters<T>(DbCommand cmd) where T : class
     {
         if (HasTenantFilter<T>())
             cmd.Parameters.Add(TProvider.CreateParameter(_tenantParameterName, _tenantId));
@@ -1240,7 +1265,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// VALUES(col)/LAST_INSERT_ID(col) 分支不求值，行为=静默跳过）。per-(Type, Dialect) 缓存。
     /// <para><b>表名限定</b>：INSERT 列清单含 tenant_id，PG 的 DO UPDATE 中裸列名对目标表与
     /// excluded 关系歧义（42702 实测）——守卫条件必须以表名限定（42702 修复实测）。</para></summary>
-    private static string UpsertTenantGuardedSql<T>(string baseSql) where T : class, new()
+    private static string UpsertTenantGuardedSql<T>(string baseSql) where T : class
     {
         (Type, SqlDialect) key = (typeof(T), TProvider.Dialect);
         if (DataSessionCache.UpsertTenantGuardedSqlCache.TryGetValue(key, out string? cached))
@@ -1253,7 +1278,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     }
 
     /// <summary>租户列的表名限定引用（"{quote(table)}.{quote(tenant_id)}"）。</summary>
-    private static string TenantColumnRef<T>() where T : class, new()
+    private static string TenantColumnRef<T>() where T : class
     {
         if (!PalORM_Runtime.TableNames.TryGetValue(typeof(T), out string? tableName) || tableName is null)
             throw new InvalidOperationException($"Type '{typeof(T).Name}' has no [Table] attribute.");
@@ -1293,16 +1318,16 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>G4（2026-10-13 五轮微项包）：带租户后缀的 UPDATE/DELETE 全句单值静态槽——
     /// 值 = 生成语句 + 租户追加片段，由 (T, 方言) 唯一决定（非租户形态不走本槽）。
     /// 替代 GetTenantWrappedSql 的 per-(Type, Dialect) 元组键字典查找。</summary>
-    private static string GetUpdateWithTenantSqlFast<T>(string baseSql) where T : class, new()
+    private static string GetUpdateWithTenantSqlFast<T>(string baseSql) where T : class
         => SqlSlots<T>.UpdateWithTenant ??= baseSql + GetTenantAppendFragment();
 
     /// <summary>G4：带租户后缀的 DELETE 全句单值静态槽（同 <see cref="GetUpdateWithTenantSqlFast{T}"/>）。</summary>
-    private static string GetDeleteWithTenantSqlFast<T>(string baseSql) where T : class, new()
+    private static string GetDeleteWithTenantSqlFast<T>(string baseSql) where T : class
         => SqlSlots<T>.DeleteWithTenant ??= baseSql + GetTenantAppendFragment();
 
     /// <summary>软删 UPDATE 全句——G4（五轮微项包）起为纯构建器，仅在 2 槽静态缓存未命中时调用
     ///（M1 原注释：原先 DeleteAsync 软删路径每次调用 5 次 QuoteIdentifier + 全句插值）。</summary>
-    private static string GetSoftDeleteUpdateSql<T>(string tableName, bool hasTenant) where T : class, new()
+    private static string GetSoftDeleteUpdateSql<T>(string tableName, bool hasTenant) where T : class
     {
         string tenantFilter = hasTenant ? GetTenantAppendFragment() : "";
         // S2077 报备（M1-5，与原调用点同）：插值成分全为 QuoteIdentifier 标识符、
@@ -1318,7 +1343,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
 
     /// <summary>G4：软删 UPDATE 全句的 2 槽静态缓存取用（F6b 同型）——bit0=hasTenant，
     /// 命中路径零字典查找（原 per-(Type, Dialect, bool) 元组键）。</summary>
-    private string GetSoftDeleteUpdateSqlFast<T>(EntityRuntimeInfo info) where T : class, new()
+    private string GetSoftDeleteUpdateSqlFast<T>(EntityRuntimeInfo info) where T : class
     {
         int slot = HasTenantFilter(info.Features) ? 1 : 0;
         if (SqlSlots<T>.SoftDeleteUpdate[slot] is { } cached)
@@ -1331,7 +1356,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>恢复软删行的 UPDATE 全句（SET deleted_at = NULL）——与
     /// <see cref="GetSoftDeleteUpdateSql{T}"/> 同族骨架，方向相反。WHERE 要求当前已删除，
     /// 重复恢复返回 0 行（幂等，不刷新时间戳）。</summary>
-    private static string GetRestoreUpdateSql<T>(string tableName, bool hasTenant) where T : class, new()
+    private static string GetRestoreUpdateSql<T>(string tableName, bool hasTenant) where T : class
     {
         string tenantFilter = hasTenant ? GetTenantAppendFragment() : "";
         // S2077 报备（同 GetSoftDeleteUpdateSql）：插值成分全为 QuoteIdentifier 标识符与
@@ -1348,7 +1373,7 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// <summary>G4 同型：恢复 UPDATE 全句的 2 槽静态缓存取用（bit0=hasTenant）。
     /// 租户形态由调用方显式传入（与 DeleteAsync 软删分支的 HasTenantFilter 判定同源），
     /// 避免同一次调用内二次求值。</summary>
-    private static string GetRestoreUpdateSqlFast<T>(EntityRuntimeInfo info, bool hasTenant) where T : class, new()
+    private static string GetRestoreUpdateSqlFast<T>(EntityRuntimeInfo info, bool hasTenant) where T : class
     {
         int slot = hasTenant ? 1 : 0;
         if (SqlSlots<T>.RestoreUpdate[slot] is { } cached)
@@ -1437,6 +1462,9 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private void RebuildConnectionIfNeeded()
     {
         if (Volatile.Read(ref _connectionPoisoned) == 0) return;
+        // P1（#197）：受管模式禁止重建——借入连接断裂后必须 fail-closed，换新连接会让后续
+        // 命令脱离调用方事务静默执行（正是受管契约要排除的降级路径）
+        EnsureNotManaged("Reconnect");
 
         DbConnection old = _conn;
         DbConnection created = TProvider.CreateConnection(_options.ResolveConnectionString(), _options);
@@ -1651,6 +1679,8 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     /// 作用域内不要发起写操作（会被门禁拒绝）；作用域可嵌套，最外层退出才释放池。</para></summary>
     public ParallelReadScope ForParallelReads()
     {
+        // P1（#197）：并行读作用域会自建独立连接（读路由或回落主连接串）——受管模式会逃逸借入事务
+        EnsureNotManaged(nameof(ForParallelReads));
         _operationState.EnterParallelReadScope();
         return new ParallelReadScope(this);
     }
@@ -1944,13 +1974,15 @@ public sealed partial class DataSession<TProvider> : IAsyncDisposable, IQuerySes
     private static string FormatSqlWithParameters(FormattableString sql)
         => FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
 
-    /// <summary>FormattableString → DbParameter 绑定。</summary>
-    private static void BindFormattableParameters(DbCommand cmd, FormattableString sql)
+    /// <summary>FormattableString → DbParameter 绑定。
+    /// <para><paramref name="baseIndex"/>：参数名起始偏移——写路径守卫在既有 SET/主键参数之后
+    /// 追加绑定（<c>@p{baseIndex}..</c>），与格式化时的 baseIndex 保持同一口径。</para></summary>
+    private static void BindFormattableParameters(DbCommand cmd, FormattableString sql, int baseIndex = 0)
     {
         for (int i = 0; i < sql.ArgumentCount; i++)
         {
             object? value = sql.GetArgument(i);
-            DbParameter param = TProvider.CreateParameter(ParameterNameCache.GetName(i), value);
+            DbParameter param = TProvider.CreateParameter(ParameterNameCache.GetName(baseIndex + i), value);
             cmd.Parameters.Add(param);
         }
     }

@@ -36,7 +36,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     /// <param name="builder">由 <c>From&lt;T&gt;()</c> 创建的查询构建器（入队后不得再次执行）。</param>
     /// <returns>执行完成前为未就绪状态的类型化结果句柄。</returns>
     public PipelineQuery<T, TProvider> Query<T>(QueryBuilder<T> builder)
-        where T : class, new()
+        where T : class
     {
         int index = Add(builder, PipelineKind.List);
         return new PipelineQuery<T, TProvider>(this, index);
@@ -47,7 +47,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     /// <param name="builder">由 <c>From&lt;T&gt;()</c> 创建的查询构建器（入队后不得再次执行）。</param>
     /// <returns>执行完成前为未就绪状态的类型化结果句柄；无行时 <c>Value</c> 为 null。</returns>
     public PipelineFirst<T, TProvider> QueryFirst<T>(QueryBuilder<T> builder)
-        where T : class, new()
+        where T : class
     {
         QueryBuilder<T> limited = builder.Take(1);
         int index = Add(limited, PipelineKind.First);
@@ -59,7 +59,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     /// <param name="builder">由 <c>From&lt;T&gt;()</c> 创建的查询构建器（入队后不得再次执行）。</param>
     /// <returns>执行完成前为未就绪状态的计数句柄。</returns>
     public PipelineScalar<TProvider> Count<T>(QueryBuilder<T> builder)
-        where T : class, new()
+        where T : class
     {
         int index = Add(builder, PipelineKind.Count);
         return new PipelineScalar<TProvider>(this, index);
@@ -162,7 +162,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     }
 
     private int Add<T>(QueryBuilder<T> builder, PipelineKind kind)
-        where T : class, new()
+        where T : class
     {
         ValidateAdd();
         if (builder._cacheKey is not null)
@@ -308,7 +308,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     }
 
     private sealed class PipelineList<T>(Func<DbDataReader, T> factory, bool syncRead) : PipelineItem
-        where T : class, new()
+        where T : class
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
@@ -332,7 +332,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     }
 
     private sealed class PipelineFirst<T>(Func<DbDataReader, T> factory) : PipelineItem
-        where T : class, new()
+        where T : class
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
@@ -365,7 +365,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
 /// <typeparam name="T">实体或投影类型。</typeparam>
 /// <typeparam name="TProvider">数据库 Provider 类型。</typeparam>
 public readonly struct PipelineQuery<T, TProvider>
-    where T : class, new()
+    where T : class
     where TProvider : IDbProvider
 {
     private readonly QueryPipeline<TProvider>? _pipeline;
@@ -409,7 +409,7 @@ public readonly struct PipelineStructQuery<T, TProvider>
 /// <typeparam name="T">实体或投影类型。</typeparam>
 /// <typeparam name="TProvider">数据库 Provider 类型。</typeparam>
 public readonly struct PipelineFirst<T, TProvider>
-    where T : class, new()
+    where T : class
     where TProvider : IDbProvider
 {
     private readonly QueryPipeline<TProvider>? _pipeline;

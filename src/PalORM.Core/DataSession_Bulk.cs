@@ -17,7 +17,7 @@ public partial class DataSession<TProvider>
     /// <para><b>MySQL 回退路径</b>：服务端 <c>local_infile=OFF</c> 时改走多值 INSERT，该路径在
     /// Provider 内钳制为 1000 行/语句（SQL 文本规模纪律，perf-ledger 表 1）。</para></summary>
     public ValueTask<long> BulkInsertAsync<T>(IReadOnlyList<T> entities, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entities);
         // 2026-11-03：MySQL 并入整段单批——基准臂（BulkBatchRows）与 ADO 地板本就跑整段，
@@ -37,7 +37,7 @@ public partial class DataSession<TProvider>
     /// BulkUpdate/BulkDelete 同口径；BulkMerge 例外（返回处理实体数，跨方言可预测，见其
     /// returns 说明）。</returns>
     public async ValueTask<long> BulkInsertAsync<T>(IReadOnlyList<T> entities, int batchSize, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         ArgumentNullException.ThrowIfNull(entities);
@@ -76,7 +76,7 @@ public partial class DataSession<TProvider>
     /// <returns>数据库受影响行数（与 <see cref="BulkInsertAsync{T}(IReadOnlyList{T}, CancellationToken)"/> 同口径）。</returns>
     public async ValueTask<long> BulkInsertReturningAsync<T>(
         IReadOnlyList<T> entities, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entities);
         if (!TProvider.SupportsReturningClause)
@@ -116,7 +116,7 @@ public partial class DataSession<TProvider>
         Justification = "批量删除的双路径（软删 UPDATE / 物理 DELETE）+ 事务包装+批次循环是必然复杂度。"
             + "拆分会引入跨方法状态传递，损害可读性。")]
     public async ValueTask<long> BulkDeleteAsync<T>(IReadOnlyList<object> keys, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         ArgumentNullException.ThrowIfNull(keys);
@@ -219,7 +219,7 @@ public partial class DataSession<TProvider>
     /// <para>其余语义（软删/租户过滤/事务包装/批大小/返回口径）与
     /// <see cref="BulkDeleteAsync{T}"/> 逐位一致。</para></summary>
     public ValueTask<long> BulkDeleteAsync<T, TKey>(IReadOnlyList<TKey> keys, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
         where TKey : notnull
     {
         ArgumentNullException.ThrowIfNull(keys);
@@ -244,7 +244,7 @@ public partial class DataSession<TProvider>
     /// 差异仅在批数组构造：直接类型化拷贝（等同性已由探针钉住）替代生成物构造器的逐键装箱转换。</summary>
     private async ValueTask<long> BulkDeleteTypedArrayAsync<T, TKey>(
         IReadOnlyList<TKey> keys, CancellationToken ct)
-        where T : class, new()
+        where T : class
         where TKey : notnull
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
@@ -282,7 +282,7 @@ public partial class DataSession<TProvider>
         DeleteIdentifiers identifiers,
         bool isSoftDelete,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
         where TKey : notnull
     {
         await using DbCommand cmd = CreateCommand();
@@ -317,7 +317,7 @@ public partial class DataSession<TProvider>
     /// 双值（两个不同键值）往返比对后缓存，漏检需要 ToProvider 恰好对两个真实探测值恒等而
     /// 对其余值不恒等——属对抗性形态，与 R2-A2 的 identity 快路径同一风险量级。</para></summary>
     private static bool CanUseTypedKeyArrayCopy<T, TKey>(IReadOnlyList<TKey> keys)
-        where T : class, new()
+        where T : class
         where TKey : notnull
     {
         if (!IsArrayFormSupported<T>(out Func<IReadOnlyList<object>, int, int, Array?>? buildKeyArray)
@@ -351,7 +351,7 @@ public partial class DataSession<TProvider>
         DeleteIdentifiers identifiers,
         bool isSoftDelete,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         await using DbCommand cmd = CreateCommand();
         cmd.Transaction = tran;
@@ -391,7 +391,7 @@ public partial class DataSession<TProvider>
         DeleteIdentifiers identifiers,
         bool isSoftDelete,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // ITM-676 等价保持：scratch 在作用域内创建——创建失败时内核 finally
         // 仍执行 Restore+事务释放；await using 覆盖批间清理。
@@ -446,7 +446,7 @@ public partial class DataSession<TProvider>
     /// 消费方自带旧 e_sqlite3 bundle 且 JSON1 未编译时抛 DbException，缓存 false 回退）。</summary>
     private async ValueTask<bool> UseJsonEachDeleteForm<T>(
         EntityRuntimeInfo info, IReadOnlyList<object> keys, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         if (TProvider.Dialect != SqlDialect.Sqlite
             || SqlSlots<T>.JsonEachDeleteSupported is false)
@@ -478,7 +478,7 @@ public partial class DataSession<TProvider>
     /// false。结果按 (TProvider, T) 分片单调恒定。调用方负责键形态门控（见
     /// <see cref="UseJsonEachDeleteForm{T}"/> 与 <see cref="UseJsonEachReadForm{T}"/>）。</summary>
     private async ValueTask<bool> EnsureJsonEachEngineSupportedAsync<T>(CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.JsonEachDeleteSupported is false)
         {
@@ -510,13 +510,13 @@ public partial class DataSession<TProvider>
 
     /// <summary>json_each 能力缓存写入（S2696：静态字段赋值收进静态方法，探测结果单调——
     /// false 终态（引擎能力进程内恒定），true 后不再翻转）。</summary>
-    private static void CacheJsonEachSupport<T>(bool value) where T : class, new()
+    private static void CacheJsonEachSupport<T>(bool value) where T : class
         => SqlSlots<T>.JsonEachDeleteSupported = value;
 
     /// <summary>测试钩子：强制 (TProvider, T) 的批量删除走 IN 形态（IN 池化纪律的锁定夹具用，
     /// 先例 ResetLocalInfileProbeCache+IVT）。internal 不进公共 API 面；生产路径无消费方；
     /// 缓存进程内单调，测试进程内设置一次即终态。</summary>
-    internal static void ForceInFormDeleteForTests<T>() where T : class, new()
+    internal static void ForceInFormDeleteForTests<T>() where T : class
         => SqlSlots<T>.JsonEachDeleteSupported = false;
 
     /// <summary>E 方案执行主体（ADR-R）：单参数 json_each 批量删除/软删——语句文本跨批恒定
@@ -530,7 +530,7 @@ public partial class DataSession<TProvider>
         DeleteIdentifiers identifiers,
         bool isSoftDelete,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         await using DbCommand cmd = CreateCommand();
         cmd.Transaction = tran;
@@ -686,7 +686,7 @@ public partial class DataSession<TProvider>
     /// "不支持数组形态"。探测产物即丢弃，代价一次堆分配 + 一次参数构造。</para></summary>
     private static bool IsArrayFormSupported<T>(
         out Func<IReadOnlyList<object>, int, int, Array?>? buildKeyArray)
-        where T : class, new()
+        where T : class
     {
         buildKeyArray = null;
         EntityRuntimeInfo info = GetEntityInfo<T>();
@@ -722,7 +722,7 @@ public partial class DataSession<TProvider>
         IReadOnlyList<object> keys,
         int start,
         int count)
-        where T : class, new()
+        where T : class
     {
         Array values = buildKeyArray(keys, start, count)
             ?? throw new InvalidOperationException(
@@ -749,7 +749,7 @@ public partial class DataSession<TProvider>
         IReadOnlyList<object> keys,
         int start,
         int batchLen)
-        where T : class, new()
+        where T : class
     {
         for (int index = 0; index < batchLen; index++)
         {
@@ -782,7 +782,7 @@ public partial class DataSession<TProvider>
         IReadOnlyList<object> keys,
         int start,
         int batchLen)
-        where T : class, new()
+        where T : class
     {
         if (keyBinding.Convert is { } convertKey)
         {
@@ -925,7 +925,7 @@ public partial class DataSession<TProvider>
         Justification = "路由分派叠加非版本化与版本化两条单语句路径的能力门禁；拆分需跨方法传递"
             + "注册快照、事务归属与回退标志，状态面更大。")]
     public async ValueTask<long> BulkUpdateAsync<T>(IReadOnlyList<T> entities, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         ArgumentNullException.ThrowIfNull(entities);
@@ -1022,7 +1022,7 @@ public partial class DataSession<TProvider>
     /// 的时机（提交成功后统一执行）都按原契约保留——池化只改「参数怎么来」，不改判定。</para></summary>
     private async ValueTask<long> ExecuteBulkUpdateRowByRowAsync<T>(
         IReadOnlyList<T> entities, object? operationOwner, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         // P0-1：元数据走每类型静态视图（注册期单调不可变，与 BulkUpdateAsync 的 R8 同口径）
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
@@ -1060,7 +1060,7 @@ public partial class DataSession<TProvider>
         IReadOnlyList<T> entities, CrudMetadata metadata,
         Action<DbParameter[], object, int> valuesBinder,
         DbTransaction tran, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         List<DeferredVersionIncrement> increments = [];
         if (entities.Count == 0) return (0, increments);
@@ -1189,11 +1189,11 @@ public partial class DataSession<TProvider>
         string UpdateSql,
         DbParameter[] Pool,
         int ParamsPerRow)
-        where T : class, new();
+        where T : class;
 
     private async ValueTask<(long Total, List<DeferredVersionIncrement> Increments)> ExecuteBulkUpdatePooledWithBatchAsync<T>(
         PooledBatchUpdateInput<T> input, List<DeferredVersionIncrement> increments, CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         long total = 0;
         Action<object>? incrementVersion = input.Metadata.IncrementVersion;
@@ -1249,7 +1249,7 @@ public partial class DataSession<TProvider>
     /// 总和 &lt; 批大小 = 存在 0 行匹配（乐观锁冲突）；总和 &gt; 批大小 = 存在多行匹配
     /// （WHERE 语义被破坏）。异常类型与逐条路径一致（消息本就不含具体行号）。</summary>
     private static void VerifyBatchConcurrencyRows<T>(int affectedRows, int batchLen, int batchIndex)
-        where T : class, new()
+        where T : class
     {
         if (affectedRows < batchLen)
             throw new ConcurrencyConflictException(
@@ -1298,7 +1298,7 @@ public partial class DataSession<TProvider>
     /// 参数创建量回到改前水平——这是旧程序集的既有成本，不是回归。</summary>
     private async ValueTask<(long Total, List<DeferredVersionIncrement> Increments)> ExecuteBulkUpdateLegacyAsync<T>(
         IReadOnlyList<T> entities, object? operationOwner, CancellationToken token)
-        where T : class, new()
+        where T : class
     {
         long total = 0;
         List<DeferredVersionIncrement> increments = [];
@@ -1326,7 +1326,7 @@ public partial class DataSession<TProvider>
     /// <para><b>参数上限</b>：按驱动上限分批执行（PG/MySQL 65535；SQLite 走上文逐条回退路径、不分批）。物理约束非性能阈值。</para></summary>
     public async ValueTask<long> BulkUpdateBatchAsync<T>(
         IReadOnlyList<T> entities, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         ArgumentNullException.ThrowIfNull(entities);
@@ -1397,7 +1397,7 @@ public partial class DataSession<TProvider>
     private BatchUpdateContext PrepareBatchUpdateContext<T>(
         PalORM_Runtime.RuntimeRegistryState state, CrudMetadata metadata,
         string tableName, T firstEntity)
-        where T : class, new()
+        where T : class
     {
         // ITM-642：SET 列集直接消费生成器发射的 UpdateColumns（与 BuildUpdateSql/BindUpdate
         // 同源同序，ITM-552 单一谓词）——不再解析生成 SQL 文本反解列名。
@@ -1477,7 +1477,7 @@ public partial class DataSession<TProvider>
         DbTransaction tran, int rowsPerBatch,
         BatchUpdateSqlBuilder.BatchUpdateForm form, CancellationToken ct,
         VersionRowSlot? version = null)
-        where T : class, new()    {
+        where T : class    {
         // 版本化合一（2026-11-23，D3）：version 非 null 时每行多一个版本令牌槽，并按批校验
         // 受影响行数。原为独立的 *Versioned 方法，与本体近乎逐字同构却已漂移（本体有
         // BindUpdateValues 为 null 的 probe 回退、版本化版直接 ! 解引用），合一后只有一处维护面。
@@ -1561,7 +1561,7 @@ public partial class DataSession<TProvider>
     /// <c>Array.CreateInstance(Type, …)</c>）。</para></summary>
     private static bool UseUnnestArraysForUpdate<T>(
         CrudMetadata metadata, out IReadOnlyList<Type>? arrayElementTypes)
-        where T : class, new()
+        where T : class
     {
         arrayElementTypes = null;
         // 方言前置（2026-10-06，10-05 审计 P3）：UNNEST 是 PG 专有语法（BatchUpdateSqlBuilder
@@ -1619,7 +1619,7 @@ public partial class DataSession<TProvider>
         IReadOnlyList<Type> arrayElementTypes,
         CancellationToken ct,
         VersionArraySlot? version = null)
-        where T : class, new()
+        where T : class
     {
         Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.FillUpdateColumnArrays!;
         Func<int, Array[]> createArrays = metadata.CreateUpdateColumnArrays!;
@@ -1726,7 +1726,7 @@ public partial class DataSession<TProvider>
         CrudMetadata metadata,
         object? operationOwner,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         if (info.ConcurrencyColumn is null || metadata.BindUpdateValues is null)
@@ -1784,7 +1784,7 @@ public partial class DataSession<TProvider>
     /// <summary>事务成功后统一回填内存 version。单语句路径全部批都成功才到达此处，故可整列表
     /// 递增；逐条路径的 per-batch 暂存语义不变（中途冲突时递增列表随异常丢弃）。</summary>
     private static void ApplyVersionIncrements<T>(CrudMetadata metadata, IReadOnlyList<T> entities)
-        where T : class, new()
+        where T : class
     {
         if (metadata.IncrementVersion is not { } increment)
             return;
@@ -1811,7 +1811,7 @@ public partial class DataSession<TProvider>
         Action<IReadOnlyList<object>, int, int, Array> fillVersionArray,
         Type versionElementType,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
         => ExecuteBulkUpdateArrayBatchesAsync(
             entities, metadata, ctx, tran, arrayElementTypes, ct,
             new VersionArraySlot(quotedVersionColumn, createVersionArray, fillVersionArray, versionElementType));
@@ -1834,7 +1834,7 @@ public partial class DataSession<TProvider>
         string quotedVersionColumn,
         Action<DbParameter[], object, int> bindVersionValue,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
         => ExecuteBulkUpdateBatchesAsync(
             entities, metadata, ctx, tran, rowsPerBatch, form, ct,
             new VersionRowSlot(quotedVersionColumn, bindVersionValue)).AsTask();
@@ -1942,7 +1942,7 @@ public partial class DataSession<TProvider>
     private async ValueTask BindRowValuesViaProbeAsync<T>(
         CrudMetadata metadata, DbParameter[] pool,
         IReadOnlyList<T> entities, int start, int end, int paramsPerRow)
-        where T : class, new()
+        where T : class
     {
         await using DbCommand probe = CreateCommand();
         for (int i = start; i < end; i++)
@@ -2038,7 +2038,7 @@ public partial class DataSession<TProvider>
         Justification = "分区循环含三条路径（默认键集合化/默认键逐行回退/既有键缓冲）+ rowByRow 旁支，"
             + "均为路由判定不可再拆（拆出需传递 operation lease 与事务上下文，跨方法状态面更大）。")]
     public async ValueTask<long> BulkMergeAsync<T>(IReadOnlyList<T> entities, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         using SessionOperationState.SessionOperationLease operation = EnterOperation();
         ArgumentNullException.ThrowIfNull(entities);
@@ -2136,7 +2136,7 @@ public partial class DataSession<TProvider>
         DbTransaction? transaction,
         IReadOnlyList<T> entities,
         CrudMetadata metadata,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct) where T : class
     {
         EntityRuntimeInfo info = GetEntityInfoForCrud<T>();
         if (info.PkColumn is not { } pkColumn)
@@ -2335,7 +2335,7 @@ public partial class DataSession<TProvider>
     /// <summary>旧模型程序集回退路径：scratch 命令逐行 BindUpsert → 值拷贝进池（PL-3.2 抽出）。</summary>
     private static void BindUpsertRowViaScratch<T>(
         DbCommand scratch, CrudMetadata metadata, T entity,
-        DbParameter[] pool, int rowBase, int columnCount) where T : class, new()
+        DbParameter[] pool, int rowBase, int columnCount) where T : class
     {
         // PARAM-REUSE-OK[carrier] scratch 从不执行，只承载逐行 BindUpsert 的值产出
         scratch.Parameters.Clear();
@@ -2376,7 +2376,7 @@ public partial class DataSession<TProvider>
         DbTransaction transaction,
         List<T> entities,
         CrudMetadata metadata,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct) where T : class
     {
         if (entities.Count == 0) return 0;
 
@@ -2514,7 +2514,7 @@ public partial class DataSession<TProvider>
         CrudMetadata metadata,
         UpsertSqlShape shape,
         bool tenantGuarded,
-        CancellationToken ct) where T : class, new()
+        CancellationToken ct) where T : class
     {
         if (entities.Count == 0) return 0;
         int columnCount = metadata.UpsertColumns.Count;
@@ -2564,7 +2564,7 @@ public partial class DataSession<TProvider>
     /// <summary>租户护栏形态（2026-10-06）：带租户会话时冲突子句带守卫——PG/SQLite 冲突子句后
     /// 追加 WHERE 表名限定的租户条件，MySQL 逐赋值项包 IF(tenant_id = @p, …)（ODKU 无 WHERE）。
     /// values 与 UNNEST 两路共用同一 shape。</summary>
-    private UpsertSqlShape ApplyTenantGuardToShape<T>(UpsertSqlShape shape) where T : class, new()
+    private UpsertSqlShape ApplyTenantGuardToShape<T>(UpsertSqlShape shape) where T : class
     {
         if (!HasTenantFilter<T>())
             return shape;
@@ -2587,7 +2587,7 @@ public partial class DataSession<TProvider>
     /// 两套工厂并存。统一到 Provider 工厂，参数类型与方言实现同源；值仍在 bind 期写入，
     /// 故 Provider 的「创建时值归一」（PG DateTime→UTC）在这里不生效——该缺口见后续项。</para></summary>
     private DbParameter[] CreateUpsertParameterPool<T>(int fullRowCount, int columnCount, bool tenantGuarded)
-        where T : class, new()
+        where T : class
     {
         int rowParamCount = fullRowCount * columnCount;
         var pool = new DbParameter[rowParamCount + (tenantGuarded ? 1 : 0)];
@@ -2603,7 +2603,7 @@ public partial class DataSession<TProvider>
     /// 全部列的元素类型；任一列不支持整体回退多值 VALUES 形态）。</summary>
     private static bool UseUnnestArraysForUpsert<T>(
         CrudMetadata metadata, out IReadOnlyList<Type>? arrayElementTypes)
-        where T : class, new()
+        where T : class
     {
         arrayElementTypes = null;
         // 方言前置（同 UseUnnestArraysForUpdate：UNNEST 语法 PG 专有，能力检测与 SQL 构造同源）
@@ -2649,7 +2649,7 @@ public partial class DataSession<TProvider>
         DbTransaction? transaction,
         bool tenantGuarded,
         CancellationToken ct)
-        where T : class, new()
+        where T : class
     {
         Action<IReadOnlyList<object>, int, int, Array[], int> fillArrays = metadata.FillUpsertColumnArrays!;
         Func<int, Array[]> createArrays = metadata.CreateUpsertColumnArrays!;
@@ -2792,7 +2792,7 @@ public partial class DataSession<TProvider>
     /// 外层 EnterOperation 租约登记不做：收集段不触碰会话可变状态（连接/门禁/过滤），
     /// 实际 DB 操作在内层 BulkMergeAsync 自带租约。</para></summary>
     public async ValueTask SeedAsync<T>(IEnumerable<T> entities, CancellationToken ct = default)
-        where T : class, new()
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(entities);
         // ITM-911：单快照（R8）——路由判定与后续取值同一版本

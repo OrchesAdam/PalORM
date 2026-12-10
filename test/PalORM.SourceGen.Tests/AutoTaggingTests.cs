@@ -100,8 +100,9 @@ public class AutoTaggingTests
 
         string generated = result.GeneratedSources["PalORM_AutoTagging.g.cs"];
 
-        // 拦截方法签名必须逐字匹配 ToListAsync（含 where T : class, new() 约束）
-        await Assert.That(generated).Contains("where T : class, new()");
+        // 拦截方法签名必须逐字匹配 ToListAsync（P4a RMC 后约束为 where T : class）
+        await Assert.That(generated).Contains("where T : class");
+        await Assert.That(generated).DoesNotContain("where T : class, new()");
         // 返回类型必须匹配（ValueTask<List<T>>）
         await Assert.That(generated).Contains("ValueTask<global::System.Collections.Generic.List<T>>");
         // 参数必须匹配（this QueryBuilder<T> builder, CancellationToken ct = default）

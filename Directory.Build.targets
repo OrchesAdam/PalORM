@@ -17,4 +17,13 @@
       <FileWrites Include="$(_PalORMVersionFile)" />
     </ItemGroup>
   </Target>
+
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'PalORM.Core' Or '$(MSBuildProjectName)' == 'PalORM.PostgreSql' Or '$(MSBuildProjectName)' == 'PalORM.SourceGen'">
+    <PackageId>CrestCreates.$(MSBuildProjectName)</PackageId>
+    <PackageValidationBaselineName>$(MSBuildProjectName)</PackageValidationBaselineName>
+    <RepositoryUrl>https://github.com/OrchesAdam/PalORM.git</RepositoryUrl>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PalORM.Core' Or '$(MSBuildProjectName)' == 'PalORM.PostgreSql' Or '$(MSBuildProjectName)' == 'PalORM.SourceGen'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="LICENSE" />
+  </ItemGroup>
 </Project>

@@ -48,6 +48,45 @@ internal sealed class RegistryScaleTests
         await Assert.That(largestIl).IsLessThan(MethodIlBudgetBytes);
     }
 
+    /// <summary>F06（crest.4）：100/500/1000 实体规模的**冷生成基线**。
+    /// <para>断言口径刻意不用时间（环境相关，TUnit 套件并行时墙钟抖动大）：
+    /// 产物数恒等于 3N+1（RowFactory/CommandFactory/Migration + 聚合 Registry），
+    /// 单实体均摊产物体量在三个规模间保持近似恒定（±2%）——这是"生成成本随 N 线性"的
+    /// 确定性投影。墙钟与总字符数照常打印，作为基线数据供人工对照。</para></summary>
+    [Test]
+    public async Task Registry_GenerationCostBaseline_100_500_1000_IsLinear()
+    {
+        int[] sizes = [100, 500, 1000];
+        var perEntityChars = new double[sizes.Length];
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            int entityCount = sizes[i];
+            const int columnCount = 4;
+            string source = BuildEntitySource(entityCount, columnCount);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            GeneratorTestHost.GeneratorResult result = GeneratorTestHost.RunGenerator(
+                source, "RegistryBaselineConsumer");
+            clock.Stop();
+
+            await Assert.That(GeneratorTestHost.FormatErrors(result.OutputCompilation)).IsEmpty();
+            await Assert.That(result.GeneratedSources.Count).IsEqualTo(entityCount * 3 + 1);
+
+            int totalChars = result.GeneratedSources.Values.Sum(static text => text.Length);
+            perEntityChars[i] = (double)totalChars / entityCount;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"[规模基线] 实体数={entityCount}，列数={columnCount}，产物={result.GeneratedSources.Count} 个，"
+                + $"总字符={totalChars}，单实体均摊={perEntityChars[i]:F0} 字符，冷生成墙钟={clock.Elapsed.TotalMilliseconds:F0} ms"));
+        }
+
+        // 线性守卫：以 100 实体为基准，500/1000 的单实体均摊体量不得发散（超线性的典型形态——
+        // 聚合产物里出现全量重复、逐实体产物随总量膨胀——都会让该比值越界）。
+        for (int i = 1; i < sizes.Length; i++)
+        {
+            double ratio = perEntityChars[i] / perEntityChars[0];
+            await Assert.That(ratio).IsBetween(0.98, 1.02);
+        }
+    }
+
     /// <summary>编译产物里 <c>PalORM_RegistryInitializer</c> 各方法的 IL 字节数。
     /// 直接读 PE 元数据而不是解析生成文本——文本行数不等于 IL 长度（字符串字面量在 IL 里只是一个 ldstr）。</summary>
     private static Dictionary<string, int> ReadRegistryMethodIl(Microsoft.CodeAnalysis.Compilation compilation)

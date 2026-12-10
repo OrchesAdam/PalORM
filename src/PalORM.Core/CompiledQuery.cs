@@ -16,7 +16,7 @@ namespace PalORM;
 /// <typeparam name="T">实体或投影类型（需经源生成器注册行工厂）。</typeparam>
 /// <typeparam name="TProvider">数据库 Provider 类型。</typeparam>
 public sealed class CompiledQuery<T, TProvider> : IDisposable
-    where T : class, new()
+    where T : class
     where TProvider : IDbProvider
 {
     private readonly DataSession<TProvider> _session;

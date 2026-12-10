@@ -6,6 +6,10 @@ namespace PalORM.Core.Tests;
 
 public sealed class ProviderTests
 {
+    // P4a RMC（CrestCreates#197）：new() 约束移除后 CA1812 失去「约束实参」这一唯一实例化证据；
+    // 本类为测试内部类型载体，按设计不实例化。
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+        Justification = "P4a RMC: constraint-based instantiability hint removed; sentinel type is intentionally uninstantiated.")]
     private sealed class ProviderBatchEntity;
 
     /// <summary>2026-11-24：MariaDB 版本串不得误判为支持 MySQL 8.0.19+ 的 VALUES ROW 形态。
@@ -608,5 +612,8 @@ public sealed class ProviderTests
         await Assert.That(ReferenceEquals(cmdUtc.Parameters[0].Value, utc)).IsTrue();
     }
 
+    // P4a RMC（CrestCreates#197）：未注册哨兵，泛型实参专用，无实例化。
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1812",
+        Justification = "P4a RMC: constraint-based instantiability hint removed; unregistered sentinel is intentionally uninstantiated.")]
     private sealed class UnregisteredEntity { public string Name { get; set; } = ""; }
 }

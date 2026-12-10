@@ -1,4 +1,6 @@
+using System.Data;
 using System.Text.Json.Serialization;
+using Npgsql;
 using PalORM;
 using PalORM.PostgreSql;
 
@@ -169,6 +171,13 @@ internal static class Program
             await VerifyUnnestArrayFormsAsync(db).ConfigureAwait(false);
 
             await VerifyPessimisticLocksAsync(db).ConfigureAwait(false);
+
+            // P1（OrchesAdam/CrestCreates#197）：受管会话在原生二进制下的借入/守卫/结算
+            // 与后端终止故障面——只替换借入源（调用方连接 + 事务），验证的是同一生产代码路径。
+            await VerifyManagedSessionAsync(options).ConfigureAwait(false);
+            Console.WriteLine("managed-session:borrow-guards-commit-rollback PASSED");
+            await VerifyManagedBackendTerminationAsync(options, db).ConfigureAwait(false);
+            Console.WriteLine("managed-session:backend-termination-fail-closed PASSED");
             }
             finally
             {
@@ -248,6 +257,192 @@ internal static class Program
                 throw new InvalidOperationException("PostgreSQL pessimistic lock execution failed");
             return true;
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>P1（OrchesAdam/CrestCreates#197）：受管会话原生执行——调用方持有连接与事务，
+    /// 会话只是借入视图。覆盖：借入身份（租约引用相等）、写读落在借入事务、自治事务/重绑/
+    /// 并行读/会话级 SQL 全部拒绝、释放只释放自身（连接保持打开、调用方可继续提交/回滚）、
+    /// 释放后读写确定性失败（fail-closed）。表名全部硬编码——插值会把标识符参数化成 $1
+    ///（本仓库 FormattableString 语义，42601 首跑即踩）。</summary>
+    private static async Task VerifyManagedSessionAsync(DbOptions options)
+    {
+        DataSession<PostgreSqlProvider> setup =
+            await DataSession<PostgreSqlProvider>.CreateAsync(options).ConfigureAwait(false);
+        await using (setup.ConfigureAwait(false))
+        {
+            await setup.ExecuteAsync($"DROP TABLE IF EXISTS aot_pg_managed").ConfigureAwait(false);
+            await setup.ExecuteAsync(
+                $"CREATE TABLE aot_pg_managed (id BIGINT PRIMARY KEY, name TEXT NOT NULL)").ConfigureAwait(false);
+        }
+
+        var owner = new NpgsqlConnection(options.ConnectionString);
+        await owner.OpenAsync().ConfigureAwait(false);
+        try
+        {
+            // 提交对照：会话写入随调用方提交对外可见
+            NpgsqlTransaction commitTran = await owner.BeginTransactionAsync().ConfigureAwait(false);
+            DataSession<PostgreSqlProvider> managed =
+                DataSession<PostgreSqlProvider>.AttachManaged(owner, commitTran, options);
+            ManagedSessionLease lease = managed.ManagedLease!;
+            if (!managed.IsManagedSession
+                || !lease.IsValid
+                || !ReferenceEquals(lease.Connection, owner)
+                || !ReferenceEquals(lease.Transaction, commitTran))
+                throw new InvalidOperationException("managed session lease identity drifted from the borrowed resources");
+
+            await managed.ExecuteAsync(
+                $"INSERT INTO aot_pg_managed (id, name) VALUES ({1L}, {"borrowed"})").ConfigureAwait(false);
+            if (await managed.ScalarAsync<long>(
+                    $"SELECT COUNT(*) FROM aot_pg_managed WHERE id = {1L}").ConfigureAwait(false) != 1)
+                throw new InvalidOperationException("managed session write/read did not stay inside the borrowed transaction");
+
+            // 禁降级：自治事务入口、重绑（含清场）、并行读、会话级 SQL 全部拒绝
+            await ExpectInvalidOperationAsync(
+                async () => await managed.BeginTransactionAsync().ConfigureAwait(false),
+                "BeginTransactionAsync").ConfigureAwait(false);
+            await ExpectInvalidOperationAsync(
+                async () => await managed.BeginTransactionAsync(IsolationLevel.Serializable).ConfigureAwait(false),
+                "BeginTransactionAsync(Serializable)").ConfigureAwait(false);
+            await ExpectInvalidOperationAsync(
+                async () => await managed.WithTransaction(static async ct => await Task.CompletedTask.ConfigureAwait(false)).ConfigureAwait(false),
+                "WithTransaction").ConfigureAwait(false);
+            await ExpectInvalidOperationAsync(
+                () => { managed.UseTransaction(null); return Task.CompletedTask; },
+                "UseTransaction(null)").ConfigureAwait(false);
+            await ExpectInvalidOperationAsync(
+                () => { managed.ForParallelReads(); return Task.CompletedTask; },
+                "ForParallelReads").ConfigureAwait(false);
+
+            // 清理只释放会话自身：连接保持打开、事务仍可提交
+            await managed.DisposeAsync().ConfigureAwait(false);
+            if (!lease.IsReleased || lease.IsValid)
+                throw new InvalidOperationException("managed session dispose did not invalidate the lease");
+            if (owner.State != ConnectionState.Open)
+                throw new InvalidOperationException("managed session dispose closed the borrowed connection");
+            await ExpectObjectDisposedAsync(
+                async () => await managed.ExecuteAsync($"SELECT 1").ConfigureAwait(false),
+                "read-after-release").ConfigureAwait(false);
+
+            await commitTran.CommitAsync().ConfigureAwait(false);
+            await commitTran.DisposeAsync().ConfigureAwait(false);
+
+            // 回滚对照：会话写入在调用方回滚后不可见
+            NpgsqlTransaction rollbackTran = await owner.BeginTransactionAsync().ConfigureAwait(false);
+            DataSession<PostgreSqlProvider> rollbackSession =
+                DataSession<PostgreSqlProvider>.AttachManaged(owner, rollbackTran, options);
+            await using (rollbackSession.ConfigureAwait(false))
+            {
+                await rollbackSession.ExecuteAsync(
+                    $"INSERT INTO aot_pg_managed (id, name) VALUES ({2L}, {"borrowed"})").ConfigureAwait(false);
+            }
+            await rollbackTran.RollbackAsync().ConfigureAwait(false);
+            await rollbackTran.DisposeAsync().ConfigureAwait(false);
+            DataSession<PostgreSqlProvider> verify =
+                await DataSession<PostgreSqlProvider>.CreateAsync(options).ConfigureAwait(false);
+            await using (verify.ConfigureAwait(false))
+            {
+                if (await verify.ScalarAsync<long>(
+                        $"SELECT COUNT(*) FROM aot_pg_managed WHERE id = {1L}").ConfigureAwait(false) != 1)
+                    throw new InvalidOperationException("managed session write was not committed by the caller");
+                if (await verify.ScalarAsync<long>(
+                        $"SELECT COUNT(*) FROM aot_pg_managed WHERE id = {2L}").ConfigureAwait(false) != 0)
+                    throw new InvalidOperationException("managed session write survived the caller rollback");
+            }
+        }
+        finally
+        {
+            DataSession<PostgreSqlProvider> cleanup =
+                await DataSession<PostgreSqlProvider>.CreateAsync(options).ConfigureAwait(false);
+            await using (cleanup.ConfigureAwait(false))
+            {
+                await cleanup.ExecuteAsync($"DROP TABLE IF EXISTS aot_pg_managed").ConfigureAwait(false);
+            }
+            await owner.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>P1：借入连接的物理后端被外部终止——受管会话不得重建第二连接，
+    /// 在途失败可见、租约随后失效、读写确定性失败（fail-closed）。</summary>
+    private static async Task VerifyManagedBackendTerminationAsync(
+        DbOptions options, DataSession<PostgreSqlProvider> db)
+    {
+        var owner = new NpgsqlConnection(options.ConnectionString);
+        await owner.OpenAsync().ConfigureAwait(false);
+        try
+        {
+            NpgsqlTransaction tran = await owner.BeginTransactionAsync().ConfigureAwait(false);
+            DataSession<PostgreSqlProvider> managed =
+                DataSession<PostgreSqlProvider>.AttachManaged(owner, tran, options);
+            await using (managed.ConfigureAwait(false))
+            {
+                ManagedSessionLease lease = managed.ManagedLease!;
+                long backendPid = await managed.ScalarAsync<long>($"SELECT pg_backend_pid()").ConfigureAwait(false);
+                await db.ExecuteAsync($"SELECT pg_terminate_backend(({backendPid})::int)").ConfigureAwait(false);
+
+                bool inFlightFailed = false;
+                try
+                {
+                    await managed.ExecuteAsync($"SELECT 1").ConfigureAwait(false);
+                }
+                catch (NpgsqlException)
+                {
+                    inFlightFailed = true;
+                }
+                catch (InvalidOperationException)
+                {
+                    inFlightFailed = true;
+                }
+                catch (IOException)
+                {
+                    inFlightFailed = true;
+                }
+                if (!inFlightFailed)
+                    throw new InvalidOperationException("managed session survived backend termination");
+                if (!ReferenceEquals(lease.Connection, owner) || lease.IsValid)
+                    throw new InvalidOperationException("managed session lease drifted or stayed valid after backend termination");
+
+                await ExpectInvalidOperationAsync(
+                    async () => await managed.ExecuteAsync($"SELECT 1").ConfigureAwait(false),
+                    "read-after-termination").ConfigureAwait(false);
+                await ExpectInvalidOperationAsync(
+                    async () => await managed.ExecuteAsync($"SELECT 1").ConfigureAwait(false),
+                    "second-read-after-termination").ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await owner.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ExpectInvalidOperationAsync(Func<Task> action, string what)
+    {
+        bool rejected = false;
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            rejected = true;
+        }
+        if (!rejected)
+            throw new InvalidOperationException($"managed session did not reject {what}");
+    }
+
+    private static async Task ExpectObjectDisposedAsync(Func<Task> action, string what)
+    {
+        bool rejected = false;
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            rejected = true;
+        }
+        if (!rejected)
+            throw new InvalidOperationException($"managed session did not fail closed on {what}");
     }
 
     /// <summary>ITM-419 源生成 PG DDL 的内容与幂等验证。
