@@ -21,6 +21,9 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="PalORM.Core.Tests" />
+    <!-- Integration 测试夹具需在用例起止清进程级默认查询缓存（7.2.0 删除 CacheStore 后，
+         默认实例的唯一清理入口是 internal ScopedQueryCache.Default）。 -->
+    <InternalsVisibleTo Include="PalORM.Integration.Tests" />
     <!-- 一体发布的方言 Provider：local_infile 能力探测与 Core 的 MySQL 版本形态探测共用
          CapabilityProbeCache<T> 底座（EPSL 2026-10-11 审计 B 批 #2 两处同轮收敛，防 B120
          不对称族分叉），探测语义需同源。 -->
@@ -38,6 +41,12 @@
          避免在基准项目复制一份会漂移的格式化实现。 -->
     <InternalsVisibleTo Include="PalORM.Benchmarks" />
   </ItemGroup>
+  <!-- net10 分支：ILogger/ILoggerFactory 在 net10.0 不由共享框架提供，须显式包引用
+       （net11.0 主线已并入 Microsoft.NETCore.App，无需此项）。 -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
   <!-- SourceLink：PrivateAssets=all 防止消费者拉到 -->
   <ItemGroup>
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />

@@ -1,6 +1,6 @@
 namespace PalORM.SourceGen.Tests;
 
-/// <summary>PALORM060（外部映射声明诊断，crest.4）：.palorm-mapping.json 无法无歧义地合成为
+/// <summary>PALORM065（外部映射声明诊断，crest.4）：.palorm-mapping.json 无法无歧义地合成为
 /// TableModel 时必须 fail-closed（Error 级）。覆盖矩阵：
 /// F02 协议严格性（schemaVersion / 重复 key / 未知字段 / 非法语法 / 重复列名）、
 /// F01 静态工厂绑定（双射 + CLR 类型与可空性严格匹配 + 忽略大小写歧义）、
@@ -9,7 +9,7 @@ namespace PalORM.SourceGen.Tests;
 public sealed class ExternalMappingDiagnosticTests
 {
     [Test]
-    public async Task UnknownEntityType_ReportsPalorm060()
+    public async Task UnknownEntityType_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             SimpleRowSource, "ExternalMappingMissingType",
@@ -18,13 +18,13 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
     }
 
     // ── F02：协议严格性 ──
 
     [Test]
-    public async Task MissingSchemaVersion_ReportsPalorm060()
+    public async Task MissingSchemaVersion_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             SimpleRowSource, "MissingSchemaVersion",
@@ -33,11 +33,11 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
     }
 
     [Test]
-    public async Task UnsupportedSchemaVersion_ReportsPalorm060()
+    public async Task UnsupportedSchemaVersion_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             SimpleRowSource, "UnsupportedSchemaVersion",
@@ -46,13 +46,13 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM060"
+        await AssertPalorm065(result);
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065"
             && d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unsupported schemaVersion 2", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task DuplicateJsonProperty_ReportsPalorm060()
+    public async Task DuplicateJsonProperty_ReportsPalorm065()
     {
         // 合并冲突残留的典型形态：同一对象出现两次 "type"——取首值会静默丢弃后者。
         GeneratorTestHost.GeneratorResult result = Run(
@@ -62,12 +62,12 @@ public sealed class ExternalMappingDiagnosticTests
               "table":"plain_rows","key":"Id","columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("duplicate property 'type'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task UnknownRootProperty_ReportsPalorm060()
+    public async Task UnknownRootProperty_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             SimpleRowSource, "UnknownRootProperty",
@@ -76,12 +76,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unknown property 'entity'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task UnknownEntityProperty_ReportsPalorm060()
+    public async Task UnknownEntityProperty_ReportsPalorm065()
     {
         // 协议外的能力词汇（自增）不得被静默忽略——必须显式拒绝（F03 的协议层表现）。
         GeneratorTestHost.GeneratorResult result = Run(
@@ -92,12 +92,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unknown property 'autoIncrement'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task UnknownColumnProperty_ReportsPalorm060()
+    public async Task UnknownColumnProperty_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             SimpleRowSource, "UnknownColumnProperty",
@@ -106,12 +106,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id","nullable":true}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unknown property 'nullable'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task DuplicateColumnNames_ReportsPalorm060()
+    public async Task DuplicateColumnNames_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             TwoPropertySource, "DuplicateColumnNames",
@@ -120,12 +120,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"Name","column":"ID"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))).IsTrue();
     }
 
     [Test]
-    public async Task MalformedSyntax_ReportsPalorm060()
+    public async Task MalformedSyntax_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             SimpleRowSource, "MalformedSyntax",
@@ -133,13 +133,13 @@ public sealed class ExternalMappingDiagnosticTests
             {"schemaVersion":1,"entities":[
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
     }
 
     // ── F01：静态工厂绑定 ──
 
     [Test]
-    public async Task FactoryParameterWithoutMatchingProperty_ReportsPalorm060()
+    public async Task FactoryParameterWithoutMatchingProperty_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             """
@@ -157,12 +157,12 @@ public sealed class ExternalMappingDiagnosticTests
             """, "FactoryParamUnmatched",
             FactoryMapping("Rehydrate"));
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("has no matching mapped property", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task FactoryParameterTypeMismatch_ReportsPalorm060()
+    public async Task FactoryParameterTypeMismatch_ReportsPalorm065()
     {
         // 参数 long vs 属性 int：读表达式按属性类型生成，类型不一致会静默截断/装箱错位。
         GeneratorTestHost.GeneratorResult result = Run(
@@ -184,12 +184,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("does not match the mapped property", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task FactoryParameterNullabilityMismatch_ReportsPalorm060()
+    public async Task FactoryParameterNullabilityMismatch_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             """
@@ -207,12 +207,12 @@ public sealed class ExternalMappingDiagnosticTests
             """, "FactoryParamNullabilityMismatch",
             FactoryMapping("Rehydrate"));
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("nullability must match exactly", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task FactoryParameterCaseInsensitiveAmbiguity_ReportsPalorm060()
+    public async Task FactoryParameterCaseInsensitiveAmbiguity_ReportsPalorm065()
     {
         // Name 与 NAME 均为映射属性：参数 name 忽略大小写命中两个属性——歧义拒绝。
         GeneratorTestHost.GeneratorResult result = Run(
@@ -236,12 +236,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"Name","column":"name"},{"property":"NAME","column":"upper_name"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("matches multiple mapped properties", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task FactoryParameterDuplicateBinding_ReportsPalorm060()
+    public async Task FactoryParameterDuplicateBinding_ReportsPalorm065()
     {
         // 参数 Id 与 id 都命中属性 Id（C# 允许大小写不同的参数名）——同一列被两个参数消费。
         GeneratorTestHost.GeneratorResult result = Run(
@@ -263,13 +263,13 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("must accept every mapped property exactly once", StringComparison.Ordinal)
             || d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("duplicate binding", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task NoFactoryWithPrivateSetter_ReportsPalorm060()
+    public async Task NoFactoryWithPrivateSetter_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             """
@@ -288,14 +288,14 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"Name","column":"name"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("needs a public setter", StringComparison.Ordinal))).IsTrue();
     }
 
     // ── F04：租户 / 软删结构校验 ──
 
     [Test]
-    public async Task TenantAwareWithoutTenantColumn_ReportsPalorm060()
+    public async Task TenantAwareWithoutTenantColumn_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             TwoPropertySource, "TenantWithoutColumn",
@@ -305,12 +305,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"Name","column":"name"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("must map a column named 'tenant_id'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task TenantColumnNullable_ReportsPalorm060()
+    public async Task TenantColumnNullable_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             """
@@ -329,12 +329,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"TenantId","column":"tenant_id"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("non-nullable", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task SoftDeleteWithoutDeletedAtColumn_ReportsPalorm060()
+    public async Task SoftDeleteWithoutDeletedAtColumn_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             TwoPropertySource, "SoftDeleteWithoutColumn",
@@ -344,12 +344,12 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"Name","column":"name"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("must map a column named 'deleted_at'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
-    public async Task SoftDeleteColumnNotNullableTimestamp_ReportsPalorm060()
+    public async Task SoftDeleteColumnNotNullableTimestamp_ReportsPalorm065()
     {
         GeneratorTestHost.GeneratorResult result = Run(
             """
@@ -368,7 +368,7 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"DeletedAt","column":"deleted_at"}]}]}
             """);
 
-        await AssertPalorm060(result);
+        await AssertPalorm065(result);
         await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("nullable System.DateTime", StringComparison.Ordinal))).IsTrue();
     }
 
@@ -393,8 +393,10 @@ public sealed class ExternalMappingDiagnosticTests
 
         GeneratorTestHost.GeneratorResult result = GeneratorTestHost.RunGenerator(source, "AttributeDupColumns");
 
+        // G-05 自守卫（上游 7.2+）在 FromContext 即拦截重复列并跳过实体，
+        // 消息走 PALORM021 口径；F03 共享校验对同一形态保持同义（外部映射路径仍由它兜底）。
         await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM045"
-            && d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))).IsTrue();
+            && d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("map to column", StringComparison.OrdinalIgnoreCase))).IsTrue();
         await Assert.That(result.GeneratedSources.Any(pair => pair.Key.Contains("RowFactory_", StringComparison.Ordinal))).IsFalse();
     }
 
@@ -410,7 +412,7 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"Name","column":"name"}]}]}
             """);
 
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM060")).IsFalse();
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065")).IsFalse();
         // 外部模型并入既有发射器：RowFactory 走对象初始化器（未声明工厂），Registry 注册
         string rowFactory = result.GeneratedSources
             .Single(pair => pair.Key.Contains("RowFactory_", StringComparison.Ordinal)).Value;
@@ -426,7 +428,7 @@ public sealed class ExternalMappingDiagnosticTests
             FactoryRowSource, "ExternalMappingFactoryValid",
             FactoryMapping("Rehydrate"));
 
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM060")).IsFalse();
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065")).IsFalse();
         string rowFactory = result.GeneratedSources
             .Single(pair => pair.Key.Contains("RowFactory_", StringComparison.Ordinal)).Value;
         await Assert.That(rowFactory).Contains("global::Models.FactoryRow.Rehydrate(");
@@ -455,7 +457,7 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"TenantId","column":"tenant_id"}]}]}
             """);
 
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM060")).IsFalse();
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065")).IsFalse();
         string registry = result.GeneratedSources["PalORM_Registry.g.cs"];
         await Assert.That(registry).Contains("EntityFeatures.Tenant");
     }
@@ -510,7 +512,7 @@ public sealed class ExternalMappingDiagnosticTests
             source, assemblyName, null,
             [new TestAdditionalText("a.palorm-mapping.json", mapping)]);
 
-    private static async Task AssertPalorm060(GeneratorTestHost.GeneratorResult result)
-        => await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM060"
+    private static async Task AssertPalorm065(GeneratorTestHost.GeneratorResult result)
+        => await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065"
             && d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)).IsTrue();
 }

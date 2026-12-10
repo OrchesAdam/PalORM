@@ -4,7 +4,7 @@
 //   ① 冷构建后无变更重建 → CoreCompile 被跳过（diag 日志）且产物 DLL 哈希不变；
 //   ② 编辑实体源 → 重建（DLL 哈希变化，新列名进入迁移产物）；
 //   ③ 编辑 .palorm-mapping.json（AdditionalFiles 输入）→ 重建（外部实体迁移含新表名）；
-//   ④ 映射改非法 → 构建失败且输出 PALORM060（fail-closed 在 MSBuild 层同样成立）。
+//   ④ 映射改非法 → 构建失败且输出 PALORM065（fail-closed 在 MSBuild 层同样成立）。
 // 契约：0=通过；1=有 FAIL；2=环境错（仓库根/打包/还原失败）。
 // 用法：dotnet run --file scripts/gen-msbuild-incremental-evidence.cs
 using System.Diagnostics;
@@ -158,13 +158,13 @@ try
     if (hashMapped == hashEdited) { failures++; Console.Error.WriteLine("FAIL 映射编辑后 DLL 未变化——AdditionalFiles 未进入增量输入集"); }
     if (!tablePropagated) { failures++; Console.Error.WriteLine("FAIL 映射编辑后的表名未出现在生成产物中"); }
 
-    // ⑤ 映射改非法：构建必须失败且输出 PALORM060
+    // ⑤ 映射改非法：构建必须失败且输出 PALORM065
     File.WriteAllText(mappingPath, """{"entities":[]}""", new UTF8Encoding(false));
     (int code, string stdout, string stderr) invalid = Run(buildCmd, repoRoot);
     bool failedClosed = invalid.code != 0
-        && (invalid.stdout + invalid.stderr).Contains("PALORM060", StringComparison.Ordinal);
-    Evidence($"非法映射：构建失败={invalid.code != 0}，PALORM060={failedClosed}");
-    if (!failedClosed) { failures++; Console.Error.WriteLine("FAIL 非法映射未触发构建失败/PALORM060"); }
+        && (invalid.stdout + invalid.stderr).Contains("PALORM065", StringComparison.Ordinal);
+    Evidence($"非法映射：构建失败={invalid.code != 0}，PALORM065={failedClosed}");
+    if (!failedClosed) { failures++; Console.Error.WriteLine("FAIL 非法映射未触发构建失败/PALORM065"); }
 
     Console.WriteLine(failures == 0
         ? "PASS MSBuild 增量构建证据：无变更跳过、实体/映射编辑触发重建、非法映射 fail-closed"

@@ -11,6 +11,7 @@
 |------|------|:---:|
 | `gate-check.cs` | G1-G33 规范门禁（G10/G15/G16 为警告级） | ✅ pre-commit + verify.yml gate |
 | `doc-consistency-check.cs` | D4/D10-D17 文档口径（`--fix` 同步 [Test] 计数与 sourceMarkers 地板；D13 G 级对账 / D14 T 级严重度对账） | ✅ pre-commit + verify.yml gate |
+| `verify-diagnostic-channels.cs` | 真实 MSBuild 诊断通道探针：061 默认 Error / NoWarn / 总开关 off，063 默认 Warning+TreatWarningsAsErrors / editorconfig none，061 editorconfig 不适用（6 场景各建独立临时项目；`--keep` 保留现场） | — 按需手动（约 30-60s） |
 | `tech-debt-scan.cs` | 技术债 15 类（`--ci` 跳过领先远端与 tag 对账；#15 脚本索引完整性） | ✅ verify.yml gate |
 | `test-gate.cs` | 测试规范 T4/T6/T8/T9/T11/T12 + T-DEF-1/4（`--ci` 语义保留） | ✅ verify.yml gate |
 | `assertion-strength-check.cs` | 弱断言棘轮（基线见 `bench/baselines/assertion-baseline.json`，当前 0） | ✅ verify.yml gate |
@@ -21,8 +22,11 @@
 | `assert-conformance-contracts.cs` | 契约覆盖账本门禁，双模式。源码侧（无参）：能力契约目录 10 条与方言契约目录 20 条的 ID 集合、`DialectUnsupported` 的 SQLite 豁免数、每条目断言数，与 `bench/baselines/conformance-contracts.json` 双向对账；只读源文件，与测试方法是否存在无关。报告侧（`--report <json>`）：按报告 `displayName` 数每条契约的执行次数（能力 1 次、方言 3 次），补「条目还在源码里但没跑」。两模式互补：源码侧证明声明存在，报告侧证明实际执行 | 源码侧 ✅ pre-commit + verify.yml gate；报告侧 ✅ verify.yml integration |
 | `diff-coverage.cs` | diff 覆盖率门禁（T1-diff，测试体系优化方案 T0-5）：只统计本次改动行、阈值 80%；白名单注释行/.g.cs/test·tools·scripts·docs。`-- <base> <head|""> <xml>...`，空 head 表示对工作树；`--self-check` 内嵌夹具自证（Linux/Windows 两种 XML 路径形态） | ✅ verify.yml unit |
 | `public-api-snapshot.cs` | 公开 API 基线快照（`--check` PR 比对，`--update` 显式冻结，`--archive <ver>` 归档到 `bench/baselines/public-api/v<ver>/` 供跨版本比对，`--root <path>` 读取另一份检出用于补历史基线；覆盖 5 个包含 SourceGen） | ✅ verify.yml unit |
+| `architecture-guard.cs` | 统一执行内核唯一性门禁（I1）：PalORM.Core 内除白名单外禁止直调 `DbCommand`/`DbBatch` 的 `Execute*`；文件级白名单附理由（内核 / 迁移 DDL / Provider COPY 骨架等），`--self-check` 三条夹具 | ✅ pre-commit + verify.yml gate |
+| `internal-contract-scan.cs` | 生成器发射面分类对账：生成的注册代码引用的每个 PalORM 类型必须落在「内部契约名单」或「用户 API 白名单」，未分类即红；名单漂移（漏登新内部契约）在同一处暴露 | ✅ pre-commit |
 | `flake-ledger.cs` | 每周 flake 台账（Core 3 次 / Integration 2 次独立进程；失败不自动重试；台账在 `artifacts/flake-ledger/`） | ✅ flake-ledger.yml 每周 |
 | `ci-health-check.cs` | CI 健康检查（CI-5）：最近 N 天（默认 7）各工作流结论，红即打印告警；`--strict` 有红 exit 1。数据源 `gh run list --json` | 手工 / 周度报告（分支保护配置后纳入） |
+| `perf-gate-self-check.cs` | PerfGate 判定逻辑自检的 V14 存活载体：转调 `tools/PalORM.PerfGate -- self-check`（11 条断言，含端到端注入），完成标记「判定逻辑自检通过」。存在理由是自检要调 `IndexGate` 的 private 判定函数（`Classify`/`LoadNoiseLevels`/`JudgeNoiseLevel`），file-based 脚本取不到，而 V14 只认 `scripts/*.cs`。判活对象是「噪声水位取当批还是窗口」这类会让门禁悄悄失去判别力的改动 | ✅ V14 存活监测 |
 
 ## 提交前必检
 
@@ -49,6 +53,7 @@
 
 | 脚本 | 用途 | 触发 |
 |------|------|:---:|
+| `run-adversarial.cs` | 对抗测试聚合入口：SourceGen → Core → Integration 串行执行，逐套耗时与退出码，任一红 exit 1；Integration 默认 SQLite-only（`--treenode-filter` 排除 `ExternalDatabase`），`--with-external` 跑 PG/MySQL 全量 | 手工（一条命令跑完三套件） |
 | `refine-scan.cs` | 精炼扫描：27 项操作矩阵的机械命中数（可 grep 的 17 项出量级，7 项需 Roslyn 标 [人工]） | `/refine` 阶段 0 |
 | `review-scope.cs` | review 范围清单与覆盖度账本（分片 + 逐文件勾销） | `/review` 执行门禁 |
 | `review-snapshot.cs` | 仓库基线快照（可整段贴进评审报告；`--no-build` 跳过构建） | `/review` 执行门禁 |
@@ -80,8 +85,7 @@
 |------|------|:---:|
 | `PerfCli bench-matrix` | 基准运行器（sqlite/pg/mysql/scale/build/speed/all） | 5-30min |
 | `compare-perf-batches.cs` | 跨批次中位值对照：`--date yyyyMMdd` 选日、`--items csv` 选项（`方言/操作/行数`、`方言/操作`、`操作` 三形态）、`--list` 列当日全部项；缺省按摆动 `--swing`（默认 1.30×）自动挑动过的项。单位按项目口径（µs 一位/三位，≥1000 µs 转 ms） | 秒 |
-| `crossbench-report.cs` | CrossBench 五臂横评报告/基线：单批 `<batch.json>` 或 `--baseline b1,b2,b3` 多批中位；倍数/标签由当批数据推导，模板已冻结；输出 Markdown（默认 stdout，`--out` 写文件） | 秒 |
-| `crossbench-12arm-report.cs` | 12 库统一横评报告（AotProbe 终版清单 + ADO 地板）：多批 JSON 合并、两遍批内 Average 聚合、七节结构（结论面板/胜场榜/全量表/覆盖账本/异常判读/环境注记/复现）；纪律与冻结模板同源——全部数字从当批推导，N/A 原因走静态账本 | 秒 |
+| `crossbench-12arm-report.cs` | 12 库统一横评报告（AotProbe 终版清单 + ADO 基准）：多批 JSON 合并、两遍批内 Average 聚合、七节结构（结论面板/胜场榜/全量表/覆盖账本/异常判读/环境注记/复现）；纪律与冻结模板同源——全部数字从当批推导，N/A 原因走静态账本 | 秒 |
 | `table2-gen.cs` | 性能表-表二生成器（README 性能模块展示表）：从 CrossBench 完整批生成操作对照与事务对照，按方言分表、13 列、每格四行（时延/倍数/内存/倍数）；列序为模板 v1.3 冻结序，着色只落 PalORM 列，🏆/💾 由当批推导；用法 `<批次.json> [输出.md]` | 秒 |
 | `scripts/run-mutation-tests.cs` | 变异测试（Stryker.NET，验证测试有效性；CI 每周六自动跑 mutation-tests.yml，Core + SourceGen 双配置；`dotnet run --file` 调用） | 10-30min/项目 |
 
@@ -102,7 +106,7 @@
 | 脚本 | 用途 | CI 调用 |
 |------|------|:---:|
 | `test-package-contract.cs` | NuGet 包契约验证（`dotnet run --file` 调用） | ✅ ci.yml aot |
-| `gen-msbuild-incremental-evidence.cs` | MSBuild 层增量构建证据（crest.4 F06，`dotnet run --file` 调用）：包消费冷构建 → 无变更重建须跳过 CoreCompile 且 DLL 哈希不变 → 实体源/映射 JSON 编辑触发重建 → 非法映射 fail-closed（PALORM060）。与 Roslyn 层增量证据（`ExternalMappingIncrementalTests`）分开验收 | 手工 / 发布前 |
+| `gen-msbuild-incremental-evidence.cs` | MSBuild 层增量构建证据（crest.4 F06，`dotnet run --file` 调用）：包消费冷构建 → 无变更重建须跳过 CoreCompile 且 DLL 哈希不变 → 实体源/映射 JSON 编辑触发重建 → 非法映射 fail-closed（PALORM065）。与 Roslyn 层增量证据（`ExternalMappingIncrementalTests`）分开验收 | 手工 / 发布前 |
 
 ## 一致性套件（Conformance）
 

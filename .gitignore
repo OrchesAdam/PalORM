@@ -12,8 +12,8 @@ obj/
 ## NuGet
 *.nupkg
 **/packages/*
-## 例外：CI overlay 的本地 Weaver feed（B191/B204：perf-gate 排程任务靠它还原 vendored fork，
-## 公共源上没有这个本地 pack 产物；2026-09-13 起该 job 因此连续失败）
+## 例外：本地 Weaver feed（B191/B204：vendored BDN fork 与 NuGet.Config 的 benchmarkdotnet.weaver
+## 源依赖这里的本地 pack 产物，公共源上没有）
 !bench/bdn-overlay/src/BenchmarkDotNet.Weaver/packages/*.nupkg
 
 ## Test results
@@ -28,6 +28,8 @@ Thumbs.db
 ## Build artifacts
 BenchmarkDotNet.Artifacts/
 nupkgs/
+## BDN 生成的本地工程目录（CsProjBuilder.ProjectLocalFolderName = ".bdn"），跑测残留
+**/.bdn/
 
 ## 基准跑测日志（dappersuite-run.sh 输出，本地产物）
 bench/PalORM.DapperSuite/results/
@@ -47,7 +49,10 @@ bench/BenchmarkDotNet/
 .github/*
 !.github/workflows/
 !.github/workflows/**
-!.github/PULL_REQUEST_TEMPLATE.md
+!.github/actions/
+!.github/actions/**
+!.github/codeql/
+!.github/codeql/**
 .trellis/
 .zcode/
 .serena/
@@ -127,6 +132,9 @@ cov-core.xml
 *.tunit-report.json
 # 手工分析用一次性曲线视图（数据真源 bench/perfhub/results/history-*.json 已入库，视图可再生）
 perf-curve.html
+# PerfHub 统一报告（Report.cs 每次 report 重建；数据真源 history-*.json 已入库，
+# 视图可再生。2026-12-07 停止跟踪：历史 126 次提交几乎每批重写 930KB 生成物）
+bench/perfhub/report.html
 # 迭代级采样诊断落盘（PALORM_PERFHUB_SAMPLE_DUMP=1 才生成；诊断证据按需 -f 显式提交）
 bench/perfhub/results/samples-*.jsonl
 # AOT 探针试跑快照（每次 run 落一份；S0 基线 aotprobe-20261028-113011.json 已入库并保持跟踪，

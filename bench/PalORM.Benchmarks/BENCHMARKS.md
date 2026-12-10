@@ -100,7 +100,7 @@
 注意 Ubuntu 上该字段是 `"Ubuntu 24.04.1 LTS"`，字面不含 `Linux`，只认关键词会漏判，
 且会把两个 Ubuntu 补丁版本判成不同族而误报）。**2026-10-19 已核对**：CI Linux 与 Windows
 基线的 27 项分配字节数逐项一致（门禁表 Δ分配全部 0.0%）；已用 CI 平台重录
-`bench/baselines/perf-baseline-linux.json`，CI 门禁改用它。分配阈值是否从 +20% 收紧到 +5%
+`bench/baselines/perf-baseline-linux.json`，原 CI 门禁改用它。分配阈值是否从 +20% 收紧到 +5%
 仍待用户裁决（当前保留 +20%）。
 
 ### 基线记录（2026-09-16，`bench/baselines/perf-baseline.json`；2026-10-19，`perf-baseline-linux.json`）
@@ -128,9 +128,10 @@ dotnet run --project tools/PalORM.PerfGate -c Release --   record --results Benc
 dotnet run --project tools/PalORM.PerfGate -c Release --   check --results BenchmarkDotNet.Artifacts/results --baseline bench/baselines/perf-baseline.json
 ```
 
-CI 专用 Linux 基线（`perf-baseline-linux.json`）记录命令相同，只换 `--out`；该基线由
+Linux 基线（`perf-baseline-linux.json`）记录命令相同，只换 `--out`；该基线由
 2026-10-19 06:20 已绿的 Linux 运行录制（Ubuntu 24.04 / AMD EPYC 7763）。Windows 本地继续用
-`perf-baseline.json`，CI 的 `perf-gate.yml` 显式改用 Linux 基线。
+`perf-baseline.json`。原 CI 门禁 `perf-gate.yml` 显式改用 Linux 基线，该 workflow 已于
+2026-12-09 退役（PR 上从未执行、周排程 19 次 18 红），基线文件保留作历史对照。
 
 ---
 
@@ -240,14 +241,15 @@ NuGet 0.15.8 在 .NET 11 preview SDK 下抛 `NotRecognized` 异常；fork 已支
 
 ### 基准项目结构（v5.0 重构）
 
-1077 行单文件 → 11 个独立文件（按职责拆分）。**共 61 个 [Benchmark] 方法**
-（2026-09-23 精简：原 85 项 → 61 项，逐项裁决与理由见 CHANGELOG「工具链·五」）：
+1077 行单文件 → 11 个独立文件（按职责拆分）。**共 62 个 [Benchmark] 方法**
+（2026-09-23 精简：原 85 项 → 61 项，逐项裁决与理由见 CHANGELOG「工具链·五」；
+2026-12-04 增 1 项 P-04 Format 专项 → 62 项）：
 - `01_CrudBenchmarks.cs`（23 方法）— Query/GetByKey/Insert/Update/Delete/Upsert 六组 ADO/Dapper/PalORM 对照（Query 组含 RepoDb；GetByKey 独立 category，与 Pg/MySql 全局统一）。**其中 23 项是 CI 门禁集的一部分，不动**
 - `02_BulkBenchmarks.cs`（5 方法：BulkBenchmarksFixed 2 + BulkBenchmarks Params 矩阵 3）— BulkUpdate_1000 / BulkDelete_500 固定量 + Params 矩阵（100/1K/10K/100K 四点曲线）
   - 原 Fixed 的 `Dapper_MultiRowInsert_10000` 与 `PalORM_BulkInsert_10000` 已删——与 Params 矩阵在 10000 档完全重复，而 Params 是维度 2「耗时-行数曲线」的唯一曲线源
 - `03_GcBenchmarks.cs`（5 方法 × `[Params(100, 10000)]`）— GC 装箱专项（5 操作 × 2 行数）
   - Params 由 4 档（1/100/1000/10000）减到 2 档：1 与 100 两档对"装箱占总分配比"这个问题没有额外信息，减半省一半时间
-- `04_SqlBuildBenchmarks.cs`（3 方法）— SQL 构建零 I/O（纳秒级，高精度 5/10/15 + 4096 invocations）
+- `04_SqlBuildBenchmarks.cs`（4 方法）— SQL 构建零 I/O（纳秒级，高精度 5/10/15 + 4096 invocations）；第 4 项 `PalORM_Format_LongColumns` 直接调 `FormattableSqlFormatter.Format` 绕过 ShapeCache，专测 P-04 段级快路径（基线 454.3ns / 608B）
   - **r18/T-P3-07（T10 已解决，2026-08-22）**：高精度重跑（5/10/15 + 4096）Error/Mean 全部
     ≤4.9%——StringBuilder 99.67ns ±4.9% / PalORM Simple 193.02ns ±4.4% / Complex 231.62ns ±2.6%，
     原 16.9% 超阈由旧配置 3/5/10 生成。BDN fork NU1100 同日修复（根 NuGet.Config 为 fork 的

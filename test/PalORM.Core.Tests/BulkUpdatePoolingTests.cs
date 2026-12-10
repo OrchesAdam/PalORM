@@ -179,7 +179,7 @@ public sealed class BulkUpdatePoolingTests
         await AssertTenantRowAsync(session, tenant: "t1", qty: 7);
 
         // 显式批量 API（SQLite 走逐条回退路径）同样排除租户列
-        await Assert.That(await session.BulkUpdateBatchAsync([new PoolTenant { Id = 1, Qty = 10, TenantId = "t2" }]))
+        await Assert.That(await session.BulkUpdateSetBasedAsync([new PoolTenant { Id = 1, Qty = 10, TenantId = "t2" }]))
             .IsEqualTo(1L);
         await AssertTenantRowAsync(session, tenant: "t1", qty: 10);
 
@@ -262,14 +262,6 @@ public sealed class BulkUpdatePoolingTests
 
 [Table("pool_basic")]
 internal sealed partial class PoolBasic
-{
-    [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
-    [Column("qty")] public long Qty { get; set; }
-    [Column("label")] public string Label { get; set; } = "";
-}
-
-[Table("pool_alloc")]
-internal sealed partial class PoolAlloc
 {
     [Key(AutoIncrement = false)] [Column("id")] public long Id { get; set; }
     [Column("qty")] public long Qty { get; set; }

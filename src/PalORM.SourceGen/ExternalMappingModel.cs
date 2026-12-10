@@ -10,7 +10,7 @@ namespace PalORM.SourceGen;
 /// 生成器经 <c>Compilation.GetTypeByMetadataName</c> 解析实体类型后合成与注解路径同构的
 /// <see cref="TableModel"/>，复用 RowFactory/CommandFactory/Migration/Registry 发射器。</para>
 /// <para>协议契约（F02）：根对象必须携带整数 <c>schemaVersion</c>（当前唯一受支持版本 = 1）；
-/// 任何未知字段、重复 JSON key、非法语法、不支持的版本一律 PALORM060 fail-closed，
+/// 任何未知字段、重复 JSON key、非法语法、不支持的版本一律 PALORM065 fail-closed，
 /// 不静默忽略。JSON 解析为手写最小子集（对象/数组/字符串/整数/布尔/null），零第三方依赖
 /// （Roslyn 分析器宿主对 System.Text.Json 的加载不可控）。</para></summary>
 internal sealed record ExternalEntitySpec(
@@ -24,7 +24,7 @@ internal sealed record ExternalEntitySpec(
 
 internal sealed record ExternalColumnSpec(string PropertyName, string ColumnName);
 
-/// <summary>外部映射声明文件解析结果——失败面以错误消息列表返回（生成器 PALORM060 报错）。</summary>
+/// <summary>外部映射声明文件解析结果——失败面以错误消息列表返回（生成器 PALORM065 报错）。</summary>
 internal sealed record ExternalMappingParseResult(
     EquatableArray<ExternalEntitySpec> Entities,
     EquatableArray<string> Errors)

@@ -1,4 +1,5 @@
 using System.Data;
+#pragma warning disable CS0618 // IQueryInterceptor/DbOptions.Interceptors 自 7.2.0 标 Obsolete（v9 删除）；受管会话与 CreateAsync 同口径构造，保留旧拦截器覆盖面
 using System.Data.Common;
 using Microsoft.Extensions.Logging;
 

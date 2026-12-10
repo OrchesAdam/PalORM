@@ -7,7 +7,7 @@ namespace PalORM.SourceGen;
 /// <para>Attribute Reader（<see cref="TableModel.FromContext"/>）与 External Mapping Reader
 /// （<see cref="ExternalMappingBuilder"/>）合成都汇入此处；校验通过才进入既有
 /// RowFactory/CommandFactory/Migration/Registry 发射器——消除"生成器自守卫与外部协议校验
-/// 各写一套"的漂移面。生成器在发射前对外部模型报告 PALORM060；属性模型失败转 PALORM045
+/// 各写一套"的漂移面。生成器在发射前对外部模型报告 PALORM065；属性模型失败转 PALORM045
 /// 兜底（与分析器规则被抑制时的既有失败面一致）。</para>
 /// <para>共享检查（两条路径）：非空列集、恰好一个主键、重复列名（不区分大小写）、
 /// <c>tenant_id</c>/<c>deleted_at</c> 结构列存在、工厂绑定自洽。外部路径附加严格检查（F04）：

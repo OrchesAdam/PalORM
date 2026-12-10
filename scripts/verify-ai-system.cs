@@ -12,6 +12,27 @@ using System.Text.RegularExpressions;
 Console.OutputEncoding = new UTF8Encoding(false);
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 
+// B190②（2026-12-06）：变异电池的内容快照。变异前把目标文件读入内存，还原时写回
+// **电池前状态**而不是 git checkout 回 HEAD——带着未提交改动跑全量 verify 不再丢失工作树
+// （原 B190：checkout 还原把未提交改动打回 HEAD，且 git status 与 HEAD 一致使损害对 git 隐身）。
+// MutateFile 自动登记；Git/GitInAi 的 `checkout -- <path>` 在电池期间拦截为快照还原，
+// 调用点无需改动。未跟踪文件（??）从不参与，语义不变。
+var batterySnapshots = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+void SnapshotBeforeBattery(string path)
+{
+    if (!batterySnapshots.ContainsKey(path))
+        batterySnapshots[path] = File.ReadAllBytes(path);
+}
+
+bool TryRestoreSnapshot(string path)
+{
+    if (!batterySnapshots.TryGetValue(path, out byte[]? bytes))
+        return false;
+    File.WriteAllBytes(path, bytes);
+    return true;
+}
+
 Environment.CurrentDirectory = FindRepoRoot();
 var FAST = args.Length > 0 && args[0] == "--fast";
 var passed = 0; var failed = 0;
@@ -443,7 +464,8 @@ var v26Actual = Regex.Matches(v26Hook, @"echo ""── pre-commit:(?![^\n]*跳�
 var v26Cn = new Dictionary<string, int>(StringComparer.Ordinal)
 {
     ["一"] = 1, ["二"] = 2, ["三"] = 3, ["四"] = 4, ["五"] = 5,
-    ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10
+    ["六"] = 6, ["七"] = 7, ["八"] = 8, ["九"] = 9, ["十"] = 10,
+    ["十一"] = 11, ["十二"] = 12, ["十三"] = 13
 };
 int CnNum(string s) => v26Cn.TryGetValue(s, out var n) ? n : -1;
 var v26Agents = Regex.Match(File.ReadAllText("AGENTS.md"), @"提交前([一二三四五六七八九十]+)段");
@@ -526,29 +548,13 @@ Console.WriteLine("（注：V17 分段记录——gate 探针组 / V/D 面 / pub
 Console.WriteLine("═══════ 校验完成 ═══════");
 return failed > 0 ? 1 : 0;
 
-// ═══ V17 变异探针电池（三段式：注入/文件变异/脏树 + V17c V/D 面）═══
+// ═══ V17 变异探针电池（三段式：注入/文件变异/快照还原 + V17c V/D 面）═══
 
 void V17Batteries()
 {
-    // 脏树守卫（2026-10-16，lessons B190）：探针还原全部走 git checkout（"回到 HEAD"而非
-    // "回到电池前状态"）——带着目标文件未提交改动跑全量 verify 会被静默打回 HEAD，且 git status
-    // 显示干净（与 HEAD 一致）使损害对 git 隐身（实测：一轮全量把未提交的 lessons/README/
-    // AGENTS 三文件改动打没，主流程 V16 在电池前已跑过还显示 PASS）。full verify 前双仓
-    // tracked 改动必须为零；未跟踪文件（?? 行）不被 checkout 还原，放行。
-    var v17Dirty = new List<string>();
-    foreach (var line in RunCapture("git", "status --porcelain").Split('\n'))
-        if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("??")) v17Dirty.Add(line.Trim());
-    // --public（CI）场景没有 .ai 仓，跳过其脏树检查（V17c 同时被跳过）
-    if (Directory.Exists(".ai"))
-    {
-        foreach (var line in RunCapture("git", "-C .ai status --porcelain").Split('\n'))
-            if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("??")) v17Dirty.Add(".ai: " + line.Trim());
-    }
-    if (v17Dirty.Count > 0)
-    {
-        Fail(17, "全量 verify 前双仓存在未提交改动——变异探针将以 git checkout 还原目标文件，先提交或 stash 再跑（B190）", string.Join(' ', v17Dirty));
-        return;
-    }
+    // B190②（2026-12-06）：电池快照化后与工作树状态解耦——原「脏树守卫」（B190，2026-10-16）
+    // 仅是全量 verify 前要求双仓 tracked 改动为零的缓解措施，现移除。变异仍走 MutateFile
+    // （自动快照），还原由 Git/GitInAi 的 checkout 拦截为快照写回。
 
     var probes = new List<string>();
     var mutFiles = new List<string>();
@@ -588,7 +594,7 @@ void V17Batteries()
         MkProbe("src/PalORM.Core/ZZV17G25.cs", "using System.Threading.Tasks;\ninternal static class P25 { public static async Task NoCt() { await Task.Delay(1); } }");
         MkProbe("src/PalORM.Core/ZZV17G28.cs", "internal static class P28 { static int M(System.TimeSpan _timeout) => (int)_timeout.TotalSeconds; }");
         MkProbe("src/PalORM.Core/ZZV17G29.cs", "internal static class P29 { static async System.Threading.Tasks.Task M(System.Data.Common.DbConnection conn) { var c = conn.CreateCommand(); await c.ExecuteReaderAsync(); } }");
-        MkProbe("src/ZZV17G19.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net11.0</TargetFramework>\n    <IsAotCompatible>false</IsAotCompatible>\n  </PropertyGroup>\n</Project>");
+        MkProbe("src/ZZV17G19.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n    <IsAotCompatible>false</IsAotCompatible>\n  </PropertyGroup>\n</Project>");
         MkProbe("test/PalORM.AotTest/ZZV17G23.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup>\n    <Compile Include=\"Zz.g.cs\" />\n  </ItemGroup>\n</Project>");
         Git($"add {string.Join(' ', probes)}");
         var gateOut = RunCapture("dotnet", "run --file scripts/gate-check.cs -- --allow-dirty");
@@ -619,6 +625,7 @@ void V17Batteries()
         Git("checkout -- Directory.Build.props");
 
         mutFiles.Add("src/PalORM.SourceGen/PalORMAnalyzer.cs");
+        SnapshotBeforeBattery("src/PalORM.SourceGen/PalORMAnalyzer.cs");
         File.AppendAllText("src/PalORM.SourceGen/PalORMAnalyzer.cs", "            var zs = type.GetMembers().OfType<IPropertySymbol>();\n", new UTF8Encoding(false));
         if (!Regex.IsMatch(RunGate(), @"FAIL G30[^0-9]")) missing.Add("G30");
         Git("checkout -- src/PalORM.SourceGen/PalORMAnalyzer.cs");
@@ -816,6 +823,14 @@ void V17dPublicBattery()
 {
     var silent = new List<string>();
     var touched = new List<string>();
+    // GATE-5 单一真源：脚本类探针从 gate-registry.json 派生（原实现硬编码数组，清单与实现
+    // 两处维护，新增脚本必须改两处才不漂移）。检查项类探针（D4/T4 等）由各自变异代码承担，
+    // 数量在下面的对账里以常量计入。
+    var v17dRegistryPath = Path.Combine(Environment.CurrentDirectory, "bench", "baselines", "gate-registry.json");
+    var v17dProbes = LoadGateRegistrySection(v17dRegistryPath, "v17dProbes");
+    var v17dScripts = v17dProbes.Select(n => n?.GetValue<string>() ?? "")
+        .Where(x => x.Length > 0 && File.Exists($"scripts/{x}.cs")).ToList();
+    const int V17dCheckItemProbes = 14;   // D4/D12/D13 + tech-debt#6/#7/#9/#15 + T4/T6/T8/T9/T11 + T-DEF-1/T-DEF-4
     string RunDc() => RunCapture("dotnet", "run --file scripts/doc-consistency-check.cs");
     string RunTg() => RunCapture("dotnet", "run --file scripts/test-gate.cs");
     string RunTd() => RunCapture("dotnet", "run --file scripts/tech-debt-scan.cs");
@@ -908,15 +923,12 @@ void V17dPublicBattery()
         Git("checkout -- src/PalORM.Core/Annotations.cs");
         Git("checkout -- test/PalORM.Core.Tests/KeyConversionTests.cs");
 
-        // FIX-5（2026-11-04）：数据门禁存活探针。五项各注入一次「脚本改成恒 return 0」：
+        // FIX-5（2026-11-04）：数据门禁存活探针。每项各注入一次「脚本改成恒 return 0」：
         // 在第一条语句前插提前返回，脚本退化为静默 exit 0、无完成标记。V14 必须由「退出码 0」
         // 翻成「无完成标记」报红——这是「门禁被掏空」在这条监测面上唯一能抓的形态。
-        // 用 --only-v14 单点跑（5 条探针 × 注入/还原两向），避免每条都重跑整份 V14。
-        foreach (string gateScript in new[]
-        {
-            "assert-test-counts", "assert-coverage", "diff-coverage",
-            "assert-conformance-contracts", "assertion-strength-check",
-        })
+        // 用 --only-v14 单点跑（每项探针 × 注入/还原两向），避免每条都重跑整份 V14。
+        // 清单来自 gate-registry.json 的 v17dProbes 段（GATE-5 单一真源），本处不再硬编码。
+        foreach (string gateScript in v17dScripts)
         {
             string gatePath = $"scripts/{gateScript}.cs";
             MutateFile(gatePath,
@@ -934,17 +946,23 @@ void V17dPublicBattery()
             if (!recovered) silent.Add($"V14/{gateScript}(还原后未转绿)");
         }
 
-        // GATE-5：V17d 探针覆盖面从 gate-registry.json 读取，数量不一致即红
-        var registryPath = Path.Combine(Environment.CurrentDirectory, "bench", "baselines", "gate-registry.json");
-        var v17dRegistry = LoadGateRegistrySection(registryPath, "v17dProbes");
-        int v17dExpected = v17dRegistry.Count;
-        if (silent.Count == 0 && v17dExpected > 0)
+        // GATE-5：探针覆盖面与清单对账。原实现只判 v17dExpected > 0（注释写「数量不一致即红」
+        // 但代码没做），清单加项而不加探针、或探针加了没进清单，两边都不红——2026-12-09 修。
+        // 判据：清单总数 = 检查项类探针（常量）+ 脚本类探针（由清单派生，见函数头）。
+        int v17dExpected = v17dProbes.Count;
+        bool v17dCoverageMatch = v17dScripts.Count + V17dCheckItemProbes == v17dExpected;
+        if (silent.Count == 0 && v17dCoverageMatch)
         {
-            Pass(17, "public 面变异探针 19/19 如期报红（D4/D12/D13/tech-debt#6/#7/#9/#15/T4/T6/T8/T9/T11/T-DEF-1/T-DEF-4 + V14 注册项 5 条存活探针；CI 每周 --public --probes 执行）");
+            Pass(17, $"public 面变异探针 {v17dExpected}/{v17dExpected} 如期报红（D4/D12/D13/tech-debt#6/#7/#9/#15/T4/T6/T8/T9/T11/T-DEF-1/T-DEF-4 + V14 注册项 {v17dScripts.Count} 条存活探针；CI 每周 --public --probes 执行）");
+        }
+        else if (silent.Count > 0)
+        {
+            Fail(17, "public 面探针有沉默项（变异主仓真源后检查仍不报红 = 无声 no-op）", string.Join(' ', silent));
         }
         else
         {
-            Fail(17, "public 面探针有沉默项（变异主仓真源后检查仍不报红 = 无声 no-op）", string.Join(' ', silent));
+            Fail(17, "V17d 探针覆盖面与清单不符（清单加项未加探针，或清单里的脚本不存在）",
+                $"清单 {v17dExpected} 项 = 检查项 {V17dCheckItemProbes} + 脚本 {v17dScripts.Count}；实跑脚本探针 {v17dScripts.Count}");
         }
     }
     finally
@@ -1038,8 +1056,10 @@ void CheckV10()
 
 void CheckV12()
 {
+    // 2026-12-08：计数口径放宽到 internal——为保持公开 API 快照零变化，新增规则可声明
+    // internal（PALORM063）；描述符仍经 SupportedDiagnostics 注册，ID 与消息照常公开。
     var analyzerCount = Regex.Matches(File.ReadAllText("src/PalORM.SourceGen/PalORMAnalyzer.cs"),
-        @"public static readonly DiagnosticDescriptor", RegexOptions.Multiline).Count;
+        @"(?:public|internal) static readonly DiagnosticDescriptor", RegexOptions.Multiline).Count;
     var declM = Regex.Match(File.ReadAllText("docs/API参考.md"),
         @"^### 编译时验证 — ([0-9]+) 条 PALORM 诊断（([0-9]+) 条分析器 \+ ([0-9]+) 条生成器", RegexOptions.Multiline);
     var declTotal = declM.Groups[1].Value; var declAnalyzer = declM.Groups[2].Value; var declGen = declM.Groups[3].Value;
@@ -1074,8 +1094,9 @@ void CheckV20()
     else Pass(20, "PerfHub 源/基线缺一，跳过（非本仓形态）");
 }
 
-static void MutateFile(string path, Func<string, string> mutate, List<string>? touch = null)
+void MutateFile(string path, Func<string, string> mutate, List<string>? touch = null)
 {
+    SnapshotBeforeBattery(path);
     var content = File.ReadAllText(path);
     File.WriteAllText(path, mutate(content), new UTF8Encoding(false));
     touch?.Add(path);
@@ -1104,8 +1125,40 @@ static IEnumerable<string> EnumerateAiTexts()
     foreach (var f in Directory.EnumerateFiles(".ai", "*.sh", SearchOption.AllDirectories)) yield return f;
 }
 
-static void Git(string arguments) { RunCapture("git", arguments); }
-static void GitInAi(string arguments) { RunCapture("git", $"-C .ai {arguments}"); }
+// B190②：电池期间的 `checkout -- <path>` 拦截为快照还原（电池前状态），其余 git 命令原样执行。
+void Git(string arguments)
+{
+    const string checkoutPrefix = "checkout -- ";
+    if (arguments.StartsWith(checkoutPrefix, StringComparison.Ordinal))
+    {
+        string path = arguments[checkoutPrefix.Length..].Trim();
+        if (!path.Contains(' ') && TryRestoreSnapshot(path))
+            return;
+    }
+    RunCapture("git", arguments);
+}
+
+// B190②：.ai 仓的还原——`checkout -- a.md b.md` 多路径拆开逐项快照还原（相对路径补 .ai/ 前缀）。
+void GitInAi(string arguments)
+{
+    const string checkoutPrefix = "checkout -- ";
+    if (arguments.StartsWith(checkoutPrefix, StringComparison.Ordinal))
+    {
+        bool restoredAny = false;
+        bool restoredAll = true;
+        foreach (string relative in arguments[checkoutPrefix.Length..]
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (TryRestoreSnapshot(".ai/" + relative))
+                restoredAny = true;
+            else
+                restoredAll = false;
+        }
+        if (restoredAny && restoredAll)
+            return;
+    }
+    RunCapture("git", $"-C .ai {arguments}");
+}
 
 static string RunCapture(string fileName, string arguments)
 {

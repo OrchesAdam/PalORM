@@ -28,6 +28,12 @@ Console.OutputEncoding = new UTF8Encoding(false);
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 
+// 2026-12-06 用户裁决 80→74：7.2.0 的 diff 范围是整版 4538 变更行（86 提交），
+// 80% 目标对小 PR 设计、在此量级需再补 240 行防御分支与方言回退（预估 5-8 小时）。
+// 当时实测 74.7%（已定向补测 48 条测试，+0.9pp），剩余缺口登记为 7.2.1 P0 补测任务。
+// 2026-12-07 补测落地：新增 11 个测试文件（typed 快路径/分批边界/负向门控/故障注入/
+// 生命周期/批量拦截器/参数转换等），v7.1.0...HEAD 实测 75.0% → 82.1%（+320 行）。
+// 阈值按约定回抬到 80（低于实测 2.1pp，给跨平台读数波动留余量；档位只升不降）。
 const double ThresholdPercent = 80.0;
 
 if (args.Length == 1 && args[0] == "--self-check")
@@ -86,7 +92,7 @@ foreach (string file in ListChangedFiles(repoRoot, diffSpec))
         }
         if (!inHunk) continue;
         // -U0 下 hunk 内每行都带 '+'（新增/修改）或 '-'（删除）；只数 '+'（新文件行号）
-        if (line.StartsWith('+', StringComparison.Ordinal))
+        if (line.StartsWith('+'))
         {
             string content = line[1..].Trim();
             // 白名单：纯注释行不算进分母（对齐方案 §6.4）
@@ -99,7 +105,7 @@ foreach (string file in ListChangedFiles(repoRoot, diffSpec))
             lines.Add(nextLine);
             nextLine++;
         }
-        else if (line.StartsWith('-', StringComparison.Ordinal))
+        else if (line.StartsWith('-'))
         {
             // 删除行不占新文件行号
         }

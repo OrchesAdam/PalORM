@@ -13,10 +13,10 @@ namespace PalORM.SourceGen;
 /// <item>不要求公共无参构造——物化经对象初始化器（要求可达 setter）或静态工厂二选一；</item>
 /// <item>主键由声明指定（支持继承的约定主键，无需属性级 <c>[Key]</c>）；</item>
 /// <item>协议语法不携带 <c>[Converter]/[OwnedJson]/[Computed]</c> 等能力词汇——未知字段由
-/// 解析器 PALORM060 拒绝；合成模型经 <see cref="TableModelValidator"/> 断言不含协议无法
+/// 解析器 PALORM065 拒绝；合成模型经 <see cref="TableModelValidator"/> 断言不含协议无法
 /// 表达的已启用能力（F03，显式拒绝而非静默忽略）。</item>
 /// </list>
-/// <para>失败面一律返回错误消息，由生成器以 PALORM060（Error）呈报，不静默跳过。
+/// <para>失败面一律返回错误消息，由生成器以 PALORM065（Error）呈报，不静默跳过。
 /// F01：静态工厂参数↔列在合成期解析为 (参数名, 列 ordinal) 双射并做 CLR 类型/可空性严格
 /// 校验；发射器只消费已解析绑定。</para></summary>
 internal static class ExternalMappingBuilder

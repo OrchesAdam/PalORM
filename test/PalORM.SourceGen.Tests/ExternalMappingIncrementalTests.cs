@@ -113,7 +113,7 @@ internal sealed class ExternalMappingIncrementalTests
         driver = driver.RunGeneratorsAndUpdateCompilation(baseCompilation, out _, out _);
         Dictionary<string, SourceText> cold = Snapshot(driver);
 
-        // 编辑为非法 JSON（缺 schemaVersion）：PALORM060 必须随增量重跑重新上报，
+        // 编辑为非法 JSON（缺 schemaVersion）：PALORM065 必须随增量重跑重新上报，
         // 外部产物消失（fail-closed），属性实体产物不受连带失效。
         var mappingInvalid = new TestAdditionalText(
             "models.palorm-mapping.json", """{"entities":[]}""");
@@ -122,7 +122,7 @@ internal sealed class ExternalMappingIncrementalTests
         Dictionary<string, SourceText> afterInvalid = Snapshot(driver);
 
         await Assert.That(driver.GetRunResult().Diagnostics.Any(d =>
-            d.Id == "PALORM060" && d.Severity == DiagnosticSeverity.Error)).IsTrue();
+            d.Id == "PALORM065" && d.Severity == DiagnosticSeverity.Error)).IsTrue();
         await Assert.That(afterInvalid.Keys.Any(hint => hint.Contains("ExtRow", StringComparison.Ordinal))).IsFalse();
 
         StringComparison ordinal = StringComparison.Ordinal;

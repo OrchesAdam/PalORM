@@ -34,12 +34,13 @@ public sealed class PalORMGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
-    /// <summary>PALORM060（P4a S-A0.1 Spike）：外部映射声明（AdditionalFiles
+    /// <summary>PALORM065（P4a S-A0.1 Spike）：外部映射声明（AdditionalFiles
     /// <c>*.palorm-mapping.json</c>）解析或合成失败——声明即唯一契约，任何歧义
     /// （类型/属性缺失、工厂参数不匹配、与 [Table] 重复声明）都必须编译期 fail-closed，
-    /// 不得静默跳过。</summary>
+    /// 不得静默跳过。编号跳过 064：该号由上游《SQL 参数对账 spike》预定给 Compile 参数
+    /// 契约诊断，避免同步时的再次冲突。</summary>
     internal static readonly DiagnosticDescriptor ExternalMappingInvalid = new(
-        id: "PALORM060",
+        id: "PALORM065",
         title: "External mapping declaration is invalid",
         messageFormat: "{0}",
         category: "PalORM",
@@ -104,7 +105,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
 
         // Registry: ModuleInitializer (Phase 1)——注解路径 + 外部映射声明合并注册。
         // 外部实体在此统一发射 RowFactory/CommandFactory/Migration（与注解路径产物同构），
-        // 并与 [Table] 实体去重（同类型双声明 fail-closed，PALORM060）。
+        // 并与 [Table] 实体去重（同类型双声明 fail-closed，PALORM065）。
         context.RegisterSourceOutput(
             tableModels.Collect().Combine(externalModels).Combine(dialectSelection),
             static (spc, input) =>
@@ -209,19 +210,56 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                 provider.GlobalOptions.TryGetValue("build_property.ProjectDir", out string? dir)
                     ? dir : null);
 
+        // 方案 §4.8：PalORMSqlChecks = off / lexical / full，默认 lexical。未声明或未知值
+        // 一律按开启处理（fail-open：拼错开关名不应静默关闭检查）。
+        var sqlChecksOption = context.AnalyzerConfigOptionsProvider
+            .Select(static (provider, _) =>
+                provider.GlobalOptions.TryGetValue("build_property.PalORMSqlChecks", out string? value)
+                    ? value : null);
+
         context.RegisterSourceOutput(
-            sqlFileMethods.Combine(sqlFileTexts).Combine(palormProjectDir),
+            sqlFileMethods.Combine(sqlFileTexts).Combine(palormProjectDir).Combine(sqlChecksOption),
             static (spc, tuple) =>
             {
                 (ImmutableArray<SqlFileEmitter.SqlFileMethodModel?> methods,
-                    ImmutableArray<SqlFileEmitter.SqlFileContent> texts) = tuple.Left;
-                string? projectDir = tuple.Right;
+                    ImmutableArray<SqlFileEmitter.SqlFileContent> texts) = tuple.Left.Left;
+                string? projectDir = tuple.Left.Right;
+                bool sqlChecksEnabled = !string.Equals(tuple.Right, "off", StringComparison.OrdinalIgnoreCase);
+                // 同一 .sql 可被多个 [SqlFile] 方法引用（同/异 Provider），同一位置的同一条
+                // 诊断只报一次——否则错误列表出现重复条目，构建日志也被放大。
+                var reportedDiagnostics = new HashSet<string>(StringComparer.Ordinal);
                 foreach (SqlFileEmitter.SqlFileMethodModel? model in methods)
                 {
                     if (model is null) continue;
-                    string? source = SqlFileEmitter.Render(model, texts, projectDir);
-                    if (source is null) continue;
-                    spc.AddSource(model.HintName, source);
+                    SqlFileEmitter.SqlFileRenderResult render =
+                        SqlFileEmitter.Render(model, texts, projectDir, sqlChecksEnabled);
+                    if (render.Source is not null)
+                        spc.AddSource(model.HintName, render.Source);
+
+                    // 方案 §4.4：诊断定位到 .sql 文件（IDE 可跳转）；GenerateError 路径无
+                    // 文件快照时不带位置。L1-L7 归 061，L8 归 062（L9 走既有 Obsolete 通道，
+                    // 不进入本循环）。
+                    foreach (SqlLexicalValidator.SqlIssue issue in render.Issues)
+                    {
+                        string key = (render.SqlFilePath ?? "") + "|" + issue.Offset + "|"
+                            + issue.Code + "|" + issue.Message;
+                        if (!reportedDiagnostics.Add(key)) continue;
+                        DiagnosticDescriptor descriptor = issue.Code == "L8"
+                            ? SqlFileEmitter.MalformedSqlPlaceholder
+                            : SqlFileEmitter.InvalidSqlStructure;
+                        spc.ReportDiagnostic(Diagnostic.Create(
+                            descriptor, CreateSqlIssueLocation(render.SqlFilePath, issue), issue.Message));
+                    }
+
+                    if (render.ChecksDegraded
+                        && reportedDiagnostics.Add((render.SqlFilePath ?? "") + "|degraded"))
+                    {
+                        // 方案 §4.6：超限文件只跑 L1/L2/L7——发 Info 让降级本身可见（不阻断）。
+                        spc.ReportDiagnostic(Diagnostic.Create(
+                            SqlFileEmitter.SqlChecksDegraded,
+                            CreateSqlIssueLocation(render.SqlFilePath, default),
+                            "file is larger than 256 KB, so only block-comment (L1), single-quote (L2) and control-character (L7) checks ran"));
+                    }
                 }
             });
 
@@ -254,7 +292,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                 {
                     spc.ReportDiagnostic(Diagnostic.Create(
                         SqlTemplateEmitter.InvalidSqlTemplateDeclaration,
-                        model.DeclarationLocation ?? Location.None,
+                        model.DeclarationLocation?.ToLocation() ?? Location.None,
                         model.MethodIdentity, model.InvalidReason));
                     continue;
                 }
@@ -264,7 +302,7 @@ public sealed class PalORMGenerator : IIncrementalGenerator
                     // 永远不可用且用户不知情（拿错 SQL 族）。
                     spc.ReportDiagnostic(Diagnostic.Create(
                         SqlTemplateEmitter.DuplicateSqlTemplateName,
-                        model.DeclarationLocation ?? Location.None,
+                        model.DeclarationLocation?.ToLocation() ?? Location.None,
                         model.TemplateName, model.Namespace));
                     continue;
                 }
@@ -319,6 +357,19 @@ public sealed class PalORMGenerator : IIncrementalGenerator
 
     internal static string CreateStableHintName(string prefix, string symbolIdentity)
         => $"{prefix}_{SanitizeHintName(symbolIdentity)}_{ComputeStableHash(symbolIdentity):x8}.g.cs";
+
+    /// <summary>PALORM061/062 的诊断位置：.sql 文件绝对路径 + 原始偏移与行列（方案 §4.4）。
+    /// 无文件快照（GenerateError 路径不应带词法 Issue）时退回 Location.None。</summary>
+    private static Location CreateSqlIssueLocation(string? sqlFilePath, SqlLexicalValidator.SqlIssue issue)
+    {
+        if (sqlFilePath is null || sqlFilePath.Length == 0)
+            return Location.None;
+        var span = new Microsoft.CodeAnalysis.Text.TextSpan(issue.Offset, Math.Max(1, issue.Length));
+        var lineSpan = new Microsoft.CodeAnalysis.Text.LinePositionSpan(
+            new Microsoft.CodeAnalysis.Text.LinePosition(issue.SourceLine, issue.SourceColumn),
+            new Microsoft.CodeAnalysis.Text.LinePosition(issue.SourceLine, issue.SourceColumn + Math.Max(1, issue.Length)));
+        return Location.Create(sqlFilePath, span, lineSpan);
+    }
 
     internal static string CreateGeneratedTypeSuffix(string symbolIdentity)
         => $"{SanitizeHintName(symbolIdentity)}_{ComputeStableHash(symbolIdentity):x8}";
