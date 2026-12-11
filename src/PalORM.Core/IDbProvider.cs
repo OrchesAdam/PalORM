@@ -156,6 +156,38 @@ public interface IDbProvider
     /// 默认 false；无 CREATE INDEX IF NOT EXISTS 语法的方言（MySQL）覆盖为真实判定。</summary>
     static virtual bool IsDuplicateSchemaObject(Exception exception) => false;
 
+    /// <summary>是否实现迁移锁原语（2026-12-10，默认 false）。为 true 时 Core 在迁移 DDL
+    /// 前后调用 <see cref="TryAcquireMigrationLockAsync"/> / <see cref="ReleaseMigrationLockAsync"/>。
+    /// SQLite 无跨进程锁原语，保持默认 false（迁移事务已持文件写锁）。</summary>
+    static virtual bool SupportsMigrationLock => false;
+
+    /// <summary>迁移锁键。默认空串；实现方返回能区分目标库的稳定键。
+    /// <para>MySQL 的 <c>GET_LOCK</c> 命名空间是<b>服务器级</b>，不同库必须用不同键，
+    /// 否则同实例上的两个库会互相阻塞；PostgreSQL advisory lock 本身库级隔离，键只需恒定。</para>
+    /// <para><b>跨版本契约</b>：键格式一旦发布必须保持不可变——不同 PalORM 版本的实例只有
+    /// 生成相同键才能互斥；变更格式须启用新前缀并保留旧格式的获取路径，否则滚动发布期间
+    /// 新旧实例会同时迁移。</para></summary>
+    static virtual string GetMigrationLockKey(DbConnection connection) => string.Empty;
+
+    /// <summary>尝试获取迁移锁（2026-12-10）。返回 false 表示在 <paramref name="timeout"/> 内未获取；
+    /// 锁原语自身执行失败应抛驱动异常（由调用方按迁移失败处理）。
+    /// <para><b>连接约束</b>：锁由该连接承载，必须在同一连接上调用
+    /// <see cref="ReleaseMigrationLockAsync"/>（PG advisory lock 与 MySQL GET_LOCK 均为连接级）。
+    /// <paramref name="timeout"/> 为 <see cref="Timeout.InfiniteTimeSpan"/> 时无限等待；
+    /// <see cref="TimeSpan.Zero"/> 表示单次非阻塞尝试。</para>
+    /// <para><b>事务参数（2026-12-11）</b>：调用方已有活动事务时必须把它挂到锁命令上
+    /// （Npgsql 拒绝在事务中执行未挂事务的命令）；锁本身不受事务回滚影响。</para></summary>
+    static virtual Task<bool> TryAcquireMigrationLockAsync(
+        DbConnection connection, DbTransaction? transaction,
+        string lockKey, TimeSpan timeout, CancellationToken ct)
+        => Task.FromResult(true);
+
+    /// <summary>释放迁移锁（2026-12-10）。连接已断开时允许静默失败（锁随会话释放），
+    /// 不得因此覆盖迁移本身抛出的异常。<paramref name="transaction"/> 与获取时保持一致。</summary>
+    static virtual Task ReleaseMigrationLockAsync(
+        DbConnection connection, DbTransaction? transaction, string lockKey, CancellationToken ct)
+        => Task.CompletedTask;
+
     /// <summary>会话层即将在连接上执行<b>可能改写连接态</b>的用户 SQL 时调用
     /// （原生 SQL、存储过程、批量脚本、DDL、<c>GetRawConnection</c>）。
     /// <para>与 <see cref="InvalidateConnectionInitialization"/> 的分工：后者表示"必须重新完整初始化"，
@@ -173,6 +205,27 @@ public interface IDbProvider
     static virtual Task ResetConnectionStateAsync(
         DbConnection connection, int commandTimeoutSeconds, CancellationToken ct)
         => Task.CompletedTask;
+
+    /// <summary>D01（2026-12-09）：<see cref="ResetConnectionStateAsync"/> 之后驱动客户端的
+    /// 预编译语句映射是否仍与服务端语句一致。
+    /// <para><b>为什么需要它（P0-01）</b>：MySQL 的 <c>COM_RESET_CONNECTION</c> 释放服务端全部
+    /// 语句，但 MySqlConnector 的客户端预编译映射不清——<c>PrepareAsync</c> 被短路，旧
+    /// statement id 持续发往服务端（1243）。此时复位路径必须改走"关闭重开连接"使两端同时
+    /// 归零。PG 的 RESET ALL 不销毁 prepared statements（与驱动 auto-prepare 缓存一致），
+    /// SQLite 的 PRAGMA 复位同样不涉及语句缓存，保持默认 true。</para></summary>
+    static virtual bool PreservesPreparedStatementsOnReset => true;
+
+    /// <summary>D02（2026-12-09）：丢弃与该连接关联的驱动连接池。释放路径的会话态复位失败时
+    /// 使用——脏物理连接仍在驱动池中会被下一逻辑会话取用，清池使其被销毁（池内其余空闲连接
+    /// 一并重建；罕见路径，正确性优先）。默认无操作。</summary>
+    static virtual void ClearPool(DbConnection connection) { }
+
+    /// <summary>S07（2026-12-10）：连接态复位策略——租出/释放两条路径的动作单一声明。
+    /// 默认 <see cref="SessionResetStrategy.ResetCommand"/>（有 <see cref="ResetConnectionStateAsync"/>
+    /// 实现即用）；SQLite 覆写 <see cref="SessionResetStrategy.None"/>（PRAGMA 由句柄登记覆盖）；
+    /// MySQL 覆写 <see cref="SessionResetStrategy.CloseAndReopen"/>（复位释放服务端语句而驱动映射不清）。
+    /// 与 <see cref="PreservesPreparedStatementsOnReset"/> 的分工见枚举文档（动作 vs 一致性声明）。</summary>
+    static virtual SessionResetStrategy SessionResetStrategy => SessionResetStrategy.ResetCommand;
 
     /// <summary>2026-10-22 终审 P2-2：池化空闲会话租出前的轻量探活。默认无操作；
     /// PG/MySQL 执行 SELECT 1（短命令超时）。失败即抛，池丢弃会话换新。</summary>

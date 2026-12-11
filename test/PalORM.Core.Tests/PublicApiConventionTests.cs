@@ -143,7 +143,12 @@ public sealed class PublicApiConventionTests
     /// EnableCommandTracing/EnableCommandMetrics 后）。</para>
     /// <para>crest.5 更新：DataSession 70/5——受管会话新增 ManagedLease/IsManagedSession 两个
     /// 公开属性（AttachManaged 为静态工厂，不在本口径），写守卫新增 UpdateAsync/DeleteAsync
-    /// 两个 FormattableString 重载。两者是 CrestCreates#197 的既有契约面，不是同类入口膨胀。</para></summary>
+    /// 两个 FormattableString 重载。两者是 CrestCreates#197 的既有契约面，不是同类入口膨胀。</para>
+    /// <para>2026-12-11 更新：DbOptions 9/32——迁移锁新增 EnableMigrationLock 与
+    /// MigrationLockTimeout。既有入口不可替代：前者的语义是「迁移 DDL 期间持库级命名锁」，
+    /// 与 CommandTimeout（单命令上限）、ConnectionTimeout（建连上限）不同；后者是锁等待上限，
+    /// 零值与无限值有独立语义（立即失败/无限等待），并入 CommandTimeout 会让迁移等待
+    /// 受执行超时配置牵制。</para></summary>
     [Test]
     public async Task EntryCountWithinBaseline()
     {
@@ -151,7 +156,7 @@ public sealed class PublicApiConventionTests
         {
             (typeof(DataSession<>), 70, 5),
             (typeof(QueryBuilder<>), 49, 1),
-            (typeof(DbOptions), 9, 30),
+            (typeof(DbOptions), 9, 32),
         };
         var overflows = new List<string>();
         foreach ((Type type, int maxMethods, int maxProperties) in baseline)

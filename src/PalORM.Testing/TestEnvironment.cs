@@ -14,9 +14,11 @@ namespace PalORM.Testing;
 /// <b>缺失</b>的 <c>PALORM_*</c> 环境变量，见 <see cref="LoadDotEnvIfPresent"/>。此前该文件只能靠
 /// 手工 <c>source scripts/set-test-env.sh</c> 生效——漏做时集成测试以"环境变量未设置"失败，
 /// 而该报错容易被误读为"没有可用数据库实例"（实测已发生一次误判）。</para>
-/// <para><b>查找路径</b>：从 <see cref="AppContext.BaseDirectory"/> 向上回溯最多 6 层；
-/// 找到第一个 appsettings.test.json 即停止（便于从 test/&lt;proj&gt;/bin/Debug/net10.0/ 反向定位到仓库根）。
-/// 上限 8 层：常规输出路径需 6 层（net10.0→Release→bin→&lt;proj&gt;→test→仓库根），RID 特定输出或 AOT publish 会再深一层。</para>
+/// <para><b>查找路径</b>：从 <see cref="AppContext.BaseDirectory"/> 向上回溯，上限 8 层
+/// （<c>_maxDirectoryDepth</c>）；找到第一个 appsettings.test.json 即停止（便于从
+/// test/&lt;proj&gt;/bin/Debug/net10.0/ 反向定位到仓库根）。常规输出路径需 6 层
+/// （net10.0→Release→bin→&lt;proj&gt;→test→仓库根），RID 特定输出或 AOT publish 会再深一层。
+/// V03（2026-12-10）：原文「最多 6 层」与「上限 8 层」同段并存，口径统一到常量值 8。</para>
 /// <para>线程安全：首次调用懒加载并缓存；进程内同一实例返回。</para></summary>
 public static class TestEnvironment
 {
@@ -107,17 +109,6 @@ public static class TestEnvironment
         => Settings.ConnectionStrings.Sqlite
             ?? throw new InvalidDataException(
                 $"{_settingsFileName}: ConnectionStrings.Sqlite is null (explicit JSON null).");
-
-    /// <summary>获取默认连接参数（超时/重试/池大小）。JSON 未配置时返回内置默认值。</summary>
-    public static DefaultsSection Defaults => Settings.Defaults ?? new DefaultsSection();
-
-    /// <summary>获取 PG 通知监听器默认配置。</summary>
-    public static NotificationSection Notification
-        => Settings.Notification ?? new NotificationSection();
-
-    /// <summary>获取 Scaffold CLI 默认命名空间。</summary>
-    public static string ScaffoldDefaultNamespace
-        => Settings.Scaffold?.DefaultNamespace ?? "Models";
 
     private static TestSettings Load()
     {
@@ -262,15 +253,6 @@ internal sealed class TestSettings
 {
     [JsonPropertyName("ConnectionStrings")]
     public ConnectionStringsSection ConnectionStrings { get; set; } = new();
-
-    [JsonPropertyName("Defaults")]
-    public DefaultsSection? Defaults { get; set; }
-
-    [JsonPropertyName("Notification")]
-    public NotificationSection? Notification { get; set; }
-
-    [JsonPropertyName("Scaffold")]
-    public ScaffoldSection? Scaffold { get; set; }
 }
 
 internal sealed class ConnectionStringsSection
@@ -283,44 +265,6 @@ internal sealed class ConnectionStringsSection
 
     [JsonPropertyName("Sqlite")]
     public string Sqlite { get; set; } = "Data Source=:memory:";
-}
-
-/// <summary>默认连接参数（来自 JSON 的 Defaults 段）。</summary>
-public sealed class DefaultsSection
-{
-    /// <summary>连接超时秒数（默认 15）。</summary>
-    [JsonPropertyName("ConnectionTimeoutSeconds")]
-    public int ConnectionTimeoutSeconds { get; set; } = 15;
-
-    /// <summary>命令超时秒数（默认 30）。</summary>
-    [JsonPropertyName("CommandTimeoutSeconds")]
-    public int CommandTimeoutSeconds { get; set; } = 30;
-
-    /// <summary>最大重试次数（默认 3）。</summary>
-    [JsonPropertyName("MaxRetries")]
-    public int MaxRetries { get; set; } = 3;
-
-    /// <summary>连接池最大连接数（默认 100）。</summary>
-    [JsonPropertyName("MaxPoolSize")]
-    public int MaxPoolSize { get; set; } = 100;
-}
-
-/// <summary>PG 通知监听器默认配置（来自 JSON 的 Notification 段）。</summary>
-public sealed class NotificationSection
-{
-    /// <summary>最大重连尝试次数（默认 5）。</summary>
-    [JsonPropertyName("ReconnectMaxAttempts")]
-    public int ReconnectMaxAttempts { get; set; } = 5;
-
-    /// <summary>重连基础退避秒数（默认 1，每次线性递增）。</summary>
-    [JsonPropertyName("ReconnectBaseDelaySeconds")]
-    public int ReconnectBaseDelaySeconds { get; set; } = 1;
-}
-
-internal sealed class ScaffoldSection
-{
-    [JsonPropertyName("DefaultNamespace")]
-    public string DefaultNamespace { get; set; } = "Models";
 }
 
 [JsonSourceGenerationOptions(

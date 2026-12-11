@@ -278,19 +278,20 @@ public struct QueryBuilder<T> where T : class
     }
 
     /// <summary>S3b：执行期懒取弹性执行器——From&lt;T&gt;() 不再提前物化，成功的首次尝试
-    /// 零执行器；失败路径与显式配置路径在此取得会话实例。</summary>
+    /// 零执行器；失败路径与显式配置路径在此取得会话实例。
+    /// <para>M2（2026-12-10）：四级解析链与 <see cref="QueryBuilderExtensions.ResilienceContext.Resolve"/>
+    /// 共用同一实现（顺序：已有执行器 → 代际一致复用 → options 快照新建 → 回退会话）。
+    /// 顺序由参数化测试锁定，交换任一级会破坏 From 之后的 With* 快照语义。</para></summary>
     internal ResilienceExecutor GetResilience()
-    {
-        if (_resilience is not null)
-            return _resilience;
-        // 代际未变：会话当前配置仍是创建时的配置，可共享会话执行器（CB 状态一致）。
-        if (_session is { } session && session.ResilienceGeneration == _resilienceGeneration)
-            return session.GetResilienceExecutor();
-        // 配置在 From 之后被 With* 重建：按创建时 options 快照自建执行器（原快照语义）。
-        if (_optionsSnapshot is not null && _isTransient is not null)
-            return new ResilienceExecutor(_optionsSnapshot, _isTransient, _providerType);
-        return _session!.GetResilienceExecutor();
-    }
+        => new QueryBuilderExtensions.ResilienceContext(
+            Configured: SessionResilienceConfigured,
+            DirectFirst: SessionDirectFirstAllowed,
+            Existing: _resilience,
+            Session: _session,
+            Generation: _resilienceGeneration,
+            OptionsSnapshot: _optionsSnapshot,
+            IsTransient: _isTransient,
+            ProviderType: _providerType).Resolve();
 
     /// <summary>会话是否配置了任何弹性语义。优先用创建时的 options 快照（保留 From 之后的
     /// With* 不影响既有 builder 的原快照语义）；测试手工构造的 builder 走自带执行器。</summary>
@@ -915,10 +916,6 @@ public struct QueryBuilder<T> where T : class
     public QueryBuilder<T> Raw(string literal)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(literal);
-        if (_session is { } session)
-            session.MarkRawSqlStateUnknown(_conn);
-        else
-            _markStateUnknown?.Invoke(_conn);
         foreach (char ch in literal)
         {
             if (IdentifierSafety.IsControlChar(ch))
@@ -929,6 +926,19 @@ public struct QueryBuilder<T> where T : class
         }
         AddClause(QueryClauseKind.Raw, literal);
         return this;
+    }
+
+    /// <summary>F06（2026-12-09，P1-04）：执行期连接态标脏——含 <see cref="Raw"/> 子句的查询在
+    /// <b>真正执行前</b>才通知"连接态不可信"；构建期（<see cref="ToSql"/>/快照）不置位。
+    /// 原实现在 <see cref="Raw"/> 内标脏，<c>ToSql()</c> 预览、缓存键计算等纯构建路径都会
+    /// 误标脏，导致下一次租出/释放白付一次连接态复位。</summary>
+    internal void MarkRawSqlStateUnknownIfNeeded()
+    {
+        if (!HasClause(QueryClauseKind.Raw)) return;
+        if (_session is { } session)
+            session.MarkRawSqlStateUnknown(_conn);
+        else
+            _markStateUnknown?.Invoke(_conn);
     }
 
     /// <summary>为 SQL 附加块注释标记（业务标识/排查关联）。拒绝注释定界符与 NUL 字符。</summary>
@@ -1078,8 +1088,9 @@ public struct QueryBuilder<T> where T : class
     {
         // ARCH-001（2026-09-23）：并行读作用域内只读操作必须走独立连接（同一连接无法承载并发
         // reader）——作用域本身就是"我要并行读"的声明，故不要求显式 ForRead()。
-        if (GetActiveTransaction() is not null || writeOperation
-            || (!_useReadRoute && !_operationState.ParallelReadsEnabled))
+        // M1（2026-12-10）：判定抽为 ConnectionRouting 纯函数，与 Extensions 版共用真值表。
+        if (ConnectionRouting.ShouldUsePrimaryConnection(
+            GetActiveTransaction() is not null, writeOperation, _useReadRoute, _operationState.ParallelReadsEnabled))
         {
             // FLT-5（2026-11-23）+ C7（2026-12-03）：主连接经会话取现值（若判死则异步带超时重建）。
             // 健康路径同步返回 ValueTask.FromResult(_conn)，零分配。
@@ -1102,12 +1113,6 @@ public struct QueryBuilder<T> where T : class
     /// <c>State</c> 仍为 Open，不丢弃则后续查询复用同一条死连接。未配置读路由时零开销。</summary>
     internal ValueTask InvalidateReadConnectionAsync()
         => _readConnInvalidator is null ? default : _readConnInvalidator();
-
-    /// <summary>归还并行读连接（ARCH-001，2026-09-23）：读操作执行完成后调用，把作用域内池连接
-    /// 交回空闲栈；读失败（<paramref name="healthy"/> 为 false）则丢弃（A1）。
-    /// 会话侧仅在并行读作用域内对池内连接生效，其余为空操作。</summary>
-    internal ValueTask ReleaseReadConnectionAsync(DbConnection connection, bool healthy)
-        => _readConnReturner is null ? default : _readConnReturner(connection, healthy);
 
     internal DbTransaction? GetActiveTransaction()
     {
@@ -1361,6 +1366,14 @@ public struct QueryBuilder<T> where T : class
             throw new InvalidOperationException(
                 "This builder has Set() clauses; COUNT would silently discard them. " +
                 "Use ExecuteNonQueryAsync for UPDATE, or remove Set() for COUNT/paging.");
+        // S08a（2026-12-10）：COUNT SQL 接入形状缓存（BuildKind=1）——与 SELECT 共享桶哈希、
+        // 靠 BuildKind 区分；命中核对含子句序列与字段包，碰撞只回落重建不产出错误 SQL。
+        var countFields = new SqlShapeCache.ShapeFields(
+            _dialect, _splitQuery, HasTake: false, HasSkip: false,
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 1);
+        int countHash = ComputeShapeHash(literalTake: 0);
+        if (SqlShapeCache.FindMatch(countHash, _clauseChain, countFields) is { } cachedCountSql)
+            return cachedCountSql;
         var sb = new ValueStringBuilder(stackalloc char[384]);
         try
         {
@@ -1377,7 +1390,10 @@ public struct QueryBuilder<T> where T : class
             // 后 ToPageAsync 的页查询生效而 Total 虚高（Raw 在 BuildSql 中位于 Having/OrderBy 后）。
             AppendClauses(ref sb, QueryClauseKind.Raw);
             sb.Append(") AS count_source");
-            sb.TrimEnd(); return sb.ToString();
+            sb.TrimEnd();
+            string builtCountSql = sb.ToString();
+            SqlShapeCache.Add(countHash, MaterializeClauses(), countFields, builtCountSql);
+            return builtCountSql;
         }
         finally { sb.Dispose(); }  // 构建中途异常时归还池数组；ToString 已释放则为幂等 no-op
     }
@@ -1389,6 +1405,14 @@ public struct QueryBuilder<T> where T : class
     internal string BuildAggregateSql(string function, string? propertyName)
     {
         ThrowIfAggregateUnsupported();
+        // S08a（2026-12-10）：聚合 SQL 接入形状缓存（BuildKind=2，函数+列进 AggregateSpec）
+        var aggregateFields = new SqlShapeCache.ShapeFields(
+            _dialect, _splitQuery, HasTake: false, HasSkip: false,
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount,
+            BuildKind: 2, AggregateSpec: function + ":" + (propertyName ?? ""));
+        int aggregateHash = ComputeShapeHash(literalTake: 0);
+        if (SqlShapeCache.FindMatch(aggregateHash, _clauseChain, aggregateFields) is { } cachedAggregateSql)
+            return cachedAggregateSql;
         var sb = new ValueStringBuilder(stackalloc char[384]);
         try
         {
@@ -1415,7 +1439,10 @@ public struct QueryBuilder<T> where T : class
             AppendWhereSection(ref sb);
             AppendClauses(ref sb, QueryClauseKind.Raw);
             sb.Append(") AS agg_source");
-            sb.TrimEnd(); return sb.ToString();
+            sb.TrimEnd();
+            string builtAggregateSql = sb.ToString();
+            SqlShapeCache.Add(aggregateHash, MaterializeClauses(), aggregateFields, builtAggregateSql);
+            return builtAggregateSql;
         }
         finally { sb.Dispose(); }
     }
@@ -1424,6 +1451,13 @@ public struct QueryBuilder<T> where T : class
     internal string BuildAnySql()
     {
         ThrowIfAggregateUnsupported();
+        // S08a（2026-12-10）：Any SQL 接入形状缓存（BuildKind=3）
+        var anyFields = new SqlShapeCache.ShapeFields(
+            _dialect, _splitQuery, HasTake: false, HasSkip: false,
+            _tableName, _cteName, TakeLiteral: 0, typeof(T), _parameterCount, BuildKind: 3);
+        int anyHash = ComputeShapeHash(literalTake: 0);
+        if (SqlShapeCache.FindMatch(anyHash, _clauseChain, anyFields) is { } cachedAnySql)
+            return cachedAnySql;
         var sb = new ValueStringBuilder(stackalloc char[256]);
         try
         {
@@ -1434,7 +1468,10 @@ public struct QueryBuilder<T> where T : class
             AppendWhereSection(ref sb);
             AppendClauses(ref sb, QueryClauseKind.Raw);
             sb.Append(" LIMIT 1");
-            sb.TrimEnd(); return sb.ToString();
+            sb.TrimEnd();
+            string builtAnySql = sb.ToString();
+            SqlShapeCache.Add(anyHash, MaterializeClauses(), anyFields, builtAnySql);
+            return builtAnySql;
         }
         finally { sb.Dispose(); }
     }
@@ -1615,15 +1652,11 @@ public struct QueryBuilder<T> where T : class
 
     /// <summary>F02：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量分散低位）。
     /// 指纹不含明文（见 <see cref="ConnectionStringFingerprint"/>）；空连接串退化为
-    /// 仅方言维度（内存库/测试替身），与"同进程同方言同缓存"的既有语义一致。</summary>
+    /// 仅方言维度（内存库/测试替身），与"同进程同方言同缓存"的既有语义一致。
+    /// <para>F11（2026-12-09）：实现移到非泛型宿主 <see cref="QueryBuilderShared"/>，
+    /// 供会话侧 <c>EvictQueryCache</c> 按同一口径定位连接桶。</para></summary>
     internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
-    {
-        string? connectionString = connection.ConnectionString;
-        ulong fingerprint = string.IsNullOrEmpty(connectionString)
-            ? 0UL
-            : ConnectionStringFingerprint.Compute(connectionString);
-        return fingerprint ^ ((ulong)((int)dialect + 1) * 0x9E3779B97F4A7C15UL);
-    }
+        => QueryBuilderShared.ComputeCacheScopeKey(connection, dialect);
 
     /// <summary>SQL 形状哈希——<see cref="BuildSql"/> 的缓存桶选择与
     /// <see cref="WithCache"/> 结果缓存键的唯一真源（F01，2026-12-04）。
@@ -2306,6 +2339,18 @@ public struct QueryBuilder<T> where T : class
 /// <summary>QueryBuilder 的非泛型共享常量载体（S2743：泛型类静态字段不跨 T 共享）。</summary>
 internal static class QueryBuilderShared
 {
+    /// <summary>F11（2026-12-09）：连接作用域键——连接串 FNV-1a 指纹异或方言（黄金比例常量
+    /// 分散低位）。指纹不含明文；空连接串退化为仅方言维度（内存库/测试替身）。
+    /// 非泛型宿主：会话侧 EvictQueryCache 与 QueryBuilder 共用同一口径定位连接桶。</summary>
+    internal static ulong ComputeCacheScopeKey(DbConnection connection, SqlDialect dialect)
+    {
+        string? connectionString = connection.ConnectionString;
+        ulong fingerprint = string.IsNullOrEmpty(connectionString)
+            ? 0UL
+            : ConnectionStringFingerprint.Compute(connectionString);
+        return fingerprint ^ ((ulong)((int)dialect + 1) * 0x9E3779B97F4A7C15UL);
+    }
+
     /// <summary>零参数查询的共享空表（R3，2026-10-12）——只读共享；
     /// 不可变约定见 QueryBuilder&lt;T&gt;.GetParametersForKinds。</summary>
     internal static readonly List<ParameterBinding> EmptyParameters = [];
@@ -2450,8 +2495,8 @@ internal readonly record struct QueryBuilderContext<T>(
     Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
     ReusableQuerySlot? QuerySlot = null) where T : class;
 
-/// <summary>F2a（2026-11-06）：BuildSql 命中必走的「表名限定列清单」缓存，迁自
-/// <c>DataSessionCache.QualifiedSelectColumnsCache</c> 的 (Type, SqlDialect) 字典。
+/// <summary>F2a（2026-11-06）：BuildSql 命中必走的「表名限定列清单」缓存；F2a 之前由
+/// 会话级 <c>DataSessionCache</c> 内按 (Type, SqlDialect) 键的 ConcurrentDictionary 承载。
 /// <para><b>形态</b>：按 T 闭式分片的定长数组（3 方言值直接作索引），命中路径 =
 /// 一次数组读 + 一次不可变槽引用读 + 一次 Volatile.Read，零哈希、零键元组装箱、零
 /// ConcurrentDictionary 桶同步。泛型按 T 天然隔离不同实体，方言由数组下标隔离。</para>
