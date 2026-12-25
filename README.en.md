@@ -263,8 +263,8 @@ Notes: all 9 groups come from a single batch, so ratios are only comparable with
 > `.NET 10` (every package targets `net10.0` only) + SDK version pinned by `global.json` (currently `10.0.401`); the IDE must support Roslyn source generators. Native AOT publish additionally needs about 4 GB of memory (ILC compile time, not runtime).
 
 ```xml
-<PackageReference Include="PalORM.PostgreSql" Version="7.9.0" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
-<PackageReference Include="PalORM.SourceGen" Version="7.9.0" PrivateAssets="all" />
+<PackageReference Include="CrestCreates.PalORM.PostgreSql" Version="7.9.0-crest.7" />   <!-- or PalORM.MySql / PalORM.Sqlite -->
+<PackageReference Include="CrestCreates.PalORM.SourceGen" Version="7.9.0-crest.7" PrivateAssets="all" />
 ```
 
 The provider package brings `PalORM.Core` and the driver; the source generator must be referenced separately (`PalORM.SourceGen` with `PrivateAssets="all"` so it does not flow downstream). The steps below cover the core path; full patterns and decision tables in [Best practices](docs/最佳实践.md).

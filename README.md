@@ -285,8 +285,8 @@ dotnet run --project tools/PalORM.PerfCli -c Release -- crossbench
 > `.NET 10`（全部包单目标 `net10.0`）+ SDK 版本由 `global.json` 精确钉住（当前 `10.0.401`），IDE 需支持 Roslyn 源生成器；Native AOT 发布另需约 4 GB 内存（ILC 编译期，非运行时）。
 
 ```xml
-<PackageReference Include="PalORM.PostgreSql" Version="7.9.0" />   <!-- 或 PalORM.MySql / PalORM.Sqlite -->
-<PackageReference Include="PalORM.SourceGen" Version="7.9.0" PrivateAssets="all" />
+<PackageReference Include="CrestCreates.PalORM.PostgreSql" Version="7.9.0-crest.7" />   <!-- 或 PalORM.MySql / PalORM.Sqlite -->
+<PackageReference Include="CrestCreates.PalORM.SourceGen" Version="7.9.0-crest.7" PrivateAssets="all" />
 ```
 
 Provider 包自动带入 `PalORM.Core` 与驱动；源生成器须另行引用 `PalORM.SourceGen`（`PrivateAssets="all"` 使它不流向下游）。以下步骤跑通核心路径，完整写法与决策项见[最佳实践](docs/最佳实践.md)。

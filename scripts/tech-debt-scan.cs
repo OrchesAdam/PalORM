@@ -119,8 +119,8 @@ var baseVer = ExtractFirst(File.Exists("Directory.Build.props") ? File.ReadAllTe
 var mismatch = "";
 if (baseVer.Length == 0) mismatch += " 版本真源缺失";
 foreach (var v in DistinctVersions("src/*/*.csproj", @"<Version>([^<]+)")) if (v != baseVer) mismatch += $" csproj={v}";
-foreach (var v in DistinctVersions("README.md", """Include="PalORM\.[A-Za-z]+" Version="([0-9.]+)""")) if (v != baseVer) mismatch += $" README-安装={v}";
-foreach (var v in DistinctVersions("test/PalORM.PackageConsumer.Aot/*.csproj", """Include="PalORM\.[A-Za-z]+" Version="([0-9.]+)""")) if (v != baseVer) mismatch += $" 消费者={v}";
+foreach (var v in DistinctVersions("README.md", """Include="(?:CrestCreates\.)?PalORM\.[A-Za-z]+" Version="([^"]+)""")) if (v != baseVer) mismatch += $" README-安装={v}";
+foreach (var v in DistinctVersions("test/PalORM.PackageConsumer.Aot/*.csproj", """Include="(?:CrestCreates\.)?PalORM\.[A-Za-z]+" Version="([^"]+)""")) if (v != baseVer) mismatch += $" 消费者={v}";
 // tag 对账（2026-10-18 --ci 语义）：CI 的浅克隆/PR 合并提交上 tag 列表不含被验证提交的
 // 版本标签，恒报漂移——该维度只在本地（开发者有完整 tag 集）有意义。
 if (!CI)

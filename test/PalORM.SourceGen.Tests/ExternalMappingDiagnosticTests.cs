@@ -63,7 +63,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("duplicate property 'type'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("duplicate property 'type'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -77,7 +78,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unknown property 'entity'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("unknown property 'entity'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -93,7 +95,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unknown property 'autoIncrement'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("unknown property 'autoIncrement'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -107,7 +110,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unknown property 'nullable'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("unknown property 'nullable'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -121,7 +125,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))).IsTrue();
     }
 
     [Test]
@@ -158,7 +163,8 @@ public sealed class ExternalMappingDiagnosticTests
             FactoryMapping("Rehydrate"));
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("has no matching mapped property", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("has no matching mapped property", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -185,7 +191,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("does not match the mapped property", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("does not match the mapped property", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -208,7 +215,8 @@ public sealed class ExternalMappingDiagnosticTests
             FactoryMapping("Rehydrate"));
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("nullability must match exactly", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("nullability must match exactly", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -237,7 +245,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("matches multiple mapped properties", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("matches multiple mapped properties", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -264,7 +273,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("must accept every mapped property exactly once", StringComparison.Ordinal)
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("must accept every mapped property exactly once", StringComparison.Ordinal)
             || d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("duplicate binding", StringComparison.Ordinal))).IsTrue();
     }
 
@@ -289,7 +299,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("needs a public setter", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("needs a public setter", StringComparison.Ordinal))).IsTrue();
     }
 
     // ── F04：租户 / 软删结构校验 ──
@@ -306,7 +317,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("must map a column named 'tenant_id'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("must map a column named 'tenant_id'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -345,7 +357,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("must map a column named 'deleted_at'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("must map a column named 'deleted_at'", StringComparison.Ordinal))).IsTrue();
     }
 
     [Test]
@@ -369,7 +382,8 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("nullable System.DateTime", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(result.Diagnostics.Any(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Contains("nullable System.DateTime", StringComparison.Ordinal))).IsTrue();
     }
 
     // ── F03：属性路径共享校验（重复列名 → PALORM045 兜底，不发射） ──
