@@ -25,7 +25,11 @@ internal sealed record TableModel(
     EquatableArray<FactoryParameterBinding>? FactoryBindings = null,
     // F03（crest.4）：模型来源——外部映射声明合成的模型不得静默携带协议无法表达的能力
     // （自增/并发令牌/Computed/Converter/OwnedJson/索引/外键），由 TableModelValidator 显式拒绝。
-    bool IsExternalMapping = false)
+    bool IsExternalMapping = false,
+    string? SoftDeleteColumnName = null,
+    string? TenantColumnName = null,
+    // A-04（7.9.0）：[Projection] 构造器物化的列读取顺序（值为 Columns 下标）；null = 对象初始化器路径。
+    EquatableArray<int>? ConstructorColumnOrder = null)
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability",
         "S3776:CognitiveComplexity",
@@ -357,7 +361,17 @@ internal sealed record TableModel(
             tableName, isSoftDelete, isTenantAware,
             new EquatableArray<ColumnModel>(columns.ToArray()),
             new EquatableArray<IndexModel>(indexes.ToArray()),
-            new EquatableArray<ForeignKeyModel>(foreignKeys.ToArray())));
+            new EquatableArray<ForeignKeyModel>(foreignKeys.ToArray()),
+            // G04（2026-12-14）：软删/租户列名进入模型——运行时据此构造过滤与软删 SQL，
+            // 不再硬编码 "deleted_at"/"tenant_id"（列名契约仍由 PALORM014/018 保证存在）。
+            SoftDeleteColumnName: isSoftDelete
+                ? columns.FirstOrDefault(static c =>
+                    string.Equals(c.ColumnName, "deleted_at", StringComparison.OrdinalIgnoreCase))?.ColumnName
+                  ?? "deleted_at"
+                : null,
+            TenantColumnName: isTenantAware
+                ? columns.FirstOrDefault(static c => c.IsTenantColumn)?.ColumnName ?? "tenant_id"
+                : null));
     }
 
     /// <summary>H26（2026-12-03）：通过 FindImplementationForInterfaceMember 精确检查转换器是否以
@@ -569,7 +583,8 @@ internal sealed record ForeignKeyModel(
 /// 属性仅消费 [Column]（列名，错误消息用）/ [Converter] / [NotMapped]，其余实体注解无效果。</summary>
 internal sealed record ProjectionModel(
     string Namespace, string ClassName, string EntityTypeName, string GeneratedTypeSuffix,
-    EquatableArray<ColumnModel> Columns)
+    EquatableArray<ColumnModel> Columns,
+    bool UsesConstructor = false)
 {
     public static ProjectionModelResult FromContext(GeneratorAttributeSyntaxContext ctx)
     {
@@ -578,9 +593,10 @@ internal sealed record ProjectionModel(
                 "the [Projection] target symbol is not a named type");
         string displayName = typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         // 与实体同款形态校验（泛型/嵌套/抽象/静态/公共无参构造/属性 setter 走基类链），
-        // 但无 [Key] 要求——投影不参与 CRUD 主键语义。形态失败面由 PALORM045 兜底呈现
-        // （投影专属形态诊断留待真实需求，YAGNI）。
-        if (!SourceGenerationValidation.IsSupportedEntity(typeSymbol))
+        // 但无 [Key] 要求——投影不参与 CRUD 主键语义。形态失败面由 PALORM045 兜底呈现。
+        // A-04（7.9.0）：类无公有参数less构造时允许构造器物化（IsSupportedProjection），
+        // 构造器匹配在列收集后经 ResolveProjectionConstructor 校验。
+        if (!SourceGenerationValidation.IsSupportedProjection(typeSymbol))
             return ProjectionModelResult.Skipped(displayName,
                 "projection declaration is not supported (generic/nested/abstract/static type, "
                 + "missing public parameterless constructor, or non-writable properties)");
@@ -590,6 +606,7 @@ internal sealed record ProjectionModel(
                 "type has both [Projection] and [Table] (PALORM049)");
 
         List<ColumnModel> columns = [];
+        List<IPropertySymbol> columnProperties = [];
         foreach (IPropertySymbol prop in SourceGenerationValidation.EnumerateMappedProperties(typeSymbol))
         {
             // PALORM050 定位报错（分析器），此处防御性跳过——OwnedJson 对象读路径引用实体
@@ -644,17 +661,38 @@ internal sealed record ProjectionModel(
                 EnumStorage: projEnumStorage, EnumClrTypeName: projEnumClr, EnumParseSwitchBody: projEnumParse,
                 EnumWriteSwitchBody: projEnumWrite,
                 ConverterConcreteCall: TableModel.HasPublicConcreteConverterMethods(converterType, prop.Type, providerType)));
+            columnProperties.Add(prop);
         }
 
         if (columns.Count == 0)
             return ProjectionModelResult.Skipped(displayName, "projection type has no mappable properties");
+
+        // A-04：构造器物化——无公有参数less构造时按构造参数顺序重排列（列注册/读取顺序统一为
+        // 构造参数序），并提供给 RowFactoryEmitter 生成 new T(...)。
+        bool usesConstructor = false;
+        if (typeSymbol.TypeKind == TypeKind.Class
+            && SourceGenerationValidation.ResolveProjectionConstructor(
+                typeSymbol, columnProperties,
+                columns.Select(static c => c.ColumnName).ToArray()) is { } constructorPlan)
+        {
+            if (constructorPlan.Error is { } error)
+                return ProjectionModelResult.Skipped(displayName,
+                    $"projection constructor mapping is invalid: {error} (PALORM067)");
+            int[] order = constructorPlan.ColumnOrder!;
+            ColumnModel[] reordered = new ColumnModel[order.Length];
+            for (int i = 0; i < order.Length; i++)
+                reordered[i] = columns[order[i]];
+            columns = [.. reordered];
+            usesConstructor = true;
+        }
 
         return ProjectionModelResult.Generated(new ProjectionModel(
             typeSymbol.ContainingNamespace.ToDisplayString(),
             typeSymbol.Name,
             displayName,
             PalORMGenerator.CreateGeneratedTypeSuffix(displayName),
-            new EquatableArray<ColumnModel>(columns.ToArray())));
+            new EquatableArray<ColumnModel>(columns.ToArray()),
+            UsesConstructor: usesConstructor));
     }
 }
 

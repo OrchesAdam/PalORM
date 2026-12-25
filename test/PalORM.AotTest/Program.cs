@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json.Serialization;
 using PalORM.AotModels.First;
 using PalORM.AotModels.Second;
@@ -70,6 +71,10 @@ internal sealed class AotSummary
     public string Value { get; set; } = "";
 }
 
+// 7.9.0：构造器投影（位置 record class）+ 按列名映射 + SqlIn/SqlParam 的 AOT 载体
+[Projection]
+internal sealed record AotCtorProjection(long Id, string Value);
+
 // 租户直绑（S5）的 AOT 载体：插入自动绑定 WithTenant 值，读取自动按租户过滤
 [TenantAware]
 [Table("aot_tenant_test")]
@@ -137,6 +142,7 @@ internal static class Program
                 .ConfigureAwait(false);
             await VerifyBinaryColumnAsync(db, inserted, first).ConfigureAwait(false);
             await VerifyProjectionAsync(db, inserted.Id).ConfigureAwait(false);
+            await VerifyNativeSqlEnhancementsAsync(options, inserted.Id).ConfigureAwait(false);
             AotEntity stale = await db.GetAsync<AotEntity>(inserted.Id).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Stale GET failed");
 
@@ -193,6 +199,7 @@ internal static class Program
 
             await VerifyAggregatePagingStreamingAsync(db).ConfigureAwait(false);
             await VerifyExplicitTransactionAsync(db).ConfigureAwait(false);
+            await VerifySaveGetByKeyManyPipelineRetryAsync(db).ConfigureAwait(false);
             await VerifyTenantIsolationAsync(options).ConfigureAwait(false);
             await VerifyPoolAndInterceptorAsync(db, options).ConfigureAwait(false);
 
@@ -204,10 +211,40 @@ internal static class Program
         Console.WriteLine("PalORM AOT verification PASSED");
     }
 
+    /// <summary>T05（2026-12-12 测试盲区 5）：四个此前在 AOT 冒烟项目里零调用的入口
+    /// （SaveAsync / GetByKeyManyAsync / CreatePipeline / WithTransactionRetry）在原生二进制里
+    /// 各走一遍，避免 AOT 兼容性沦为未验证声明。</summary>
+    private static async Task VerifySaveGetByKeyManyPipelineRetryAsync(DataSession<SqliteProvider> db)
+    {
+        // 用无并发令牌的实体验证 SaveAsync（AotEntity 带 [ConcurrencyCheck]，UPSERT 被分析器禁止）
+        AotBulkEntity saved = await db.SaveAsync(new AotBulkEntity
+        {
+            Id = "aot-save", Name = "aot-save"
+        }).ConfigureAwait(false);
+        if (saved.Id != "aot-save")
+            throw new InvalidOperationException("AOT SaveAsync failed");
+
+        List<AotBulkEntity> many = await db.GetByKeyManyAsync<AotBulkEntity>(["aot-save"]).ConfigureAwait(false);
+        if (many.Count != 1)
+            throw new InvalidOperationException("AOT GetByKeyManyAsync failed");
+
+        using QueryPipeline<SqliteProvider> pipeline = db.CreatePipeline();
+        _ = pipeline.Query(db.From<AotBulkEntity>());
+        await pipeline.ExecuteAsync().ConfigureAwait(false);
+
+        await db.WithTransactionRetry(async token =>
+        {
+            _ = await db.InsertAsync(new AotBulkEntity
+            {
+                Id = "aot-retry", Name = "aot-retry"
+            }, token).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    }
+
     /// <summary>表达式构建器的原生 AOT 覆盖。
     /// <para>此前 <c>OrderBy</c>/<c>ThenBy</c>/<c>OrderByDescending</c>/<c>Select</c>/<c>GroupBy</c>/
     /// <c>Having</c>/<c>WhereIn</c>/<c>WhereNotIn</c>/<c>Set</c>/<c>Include</c>/<c>ThenInclude</c>/<c>With(CTE)</c>/
-    /// <c>UnsafeWindowOver</c>/<c>ForUpdate</c>/<c>ForShare</c>/<c>WithCache</c>/<c>AsPrepared</c>/<c>Tag</c>
+    /// <c>UnsafeWindowOver</c>/<c>ForUpdate</c>/<c>ForShare</c>/<c>AsPrepared</c>/<c>Tag</c>
     /// 从未被任何 AOT 程序调用——它们的 AOT 兼容性此前是**未验证的声明**。本方法在原生二进制里
     /// 执行这些路径并校验结果（与 JIT 侧 <c>ExpressionBuilderSmokeTests</c> 同一套断言）。</para>
     /// <para>锁语句按 ITM-639 的终态契约**在构建期拒绝**：SQLite 不支持 FOR UPDATE/SHARE，
@@ -314,13 +351,6 @@ internal static class Program
             || !Throws<NotSupportedException>(() => db.From<AotChildEntity>().ForUpdate(skipLocked: true))
             || !Throws<NotSupportedException>(() => db.From<AotChildEntity>().ForShare()))
             throw new InvalidOperationException("ForUpdate/ForShare should be rejected on SQLite at build time");
-
-        var cached = db.From<AotChildEntity>()
-            .WithCache("aot-cache", TimeSpan.FromSeconds(5)).Where($"label = {"c0"}");
-        List<AotChildEntity> cacheFirst = await cached.ToListAsync().ConfigureAwait(false);
-        List<AotChildEntity> cacheSecond = await cached.ToListAsync().ConfigureAwait(false); // 第二次走缓存
-        if (cacheFirst.Count != 1 || cacheSecond.Count != 1)
-            throw new InvalidOperationException("WithCache failed");
 
         if ((await db.From<AotChildEntity>().AsPrepared().Where($"label = {"c0"}")
                 .ToListAsync().ConfigureAwait(false)).Count != 1)
@@ -565,6 +595,27 @@ internal static class Program
             .ConfigureAwait(false);
         if (rows.Count != 1 || rows[0].Id != id || rows[0].Value != "AOT works!")
             throw new InvalidOperationException("[Projection] materialization failed");
+    }
+
+    /// <summary>7.9.0：按列名映射 + 位置 record 构造器投影 + SqlIn/SqlParam 的 AOT 全链冒烟。</summary>
+    private static async Task VerifyNativeSqlEnhancementsAsync(DbOptions options, long id)
+    {
+        DataSession<SqliteProvider> session = await DataSession<SqliteProvider>.CreateAsync(
+            options with { MapQueryColumnsByName = true, MaxRetries = 0 }).ConfigureAwait(false);
+        await using (session.ConfigureAwait(false))
+        {
+            System.Collections.Generic.List<AotCtorProjection> rows =
+                await session.QueryAsync<AotCtorProjection>(
+                        $"SELECT \"value\" AS \"Value\", \"Id\" FROM aot_test WHERE \"Id\" IN ({SqlIn.Values(new long[] { id })})")
+                    .ConfigureAwait(false);
+            if (rows.Count != 1 || rows[0].Id != id || rows[0].Value != "AOT works!")
+                throw new InvalidOperationException("Native SQL by-name/constructor projection failed");
+            int hinted = await session.ScalarAsync<int>(
+                    $"SELECT {SqlParam.WithDbType(42, DbType.Int32)}")
+                .ConfigureAwait(false);
+            if (hinted != 42)
+                throw new InvalidOperationException("SqlParam.WithDbType failed");
+        }
     }
 
     // 拦截器委托分派的 AOT 载体：OnFailed 契约为不抛（本冒烟无错误路径，空体即契约）

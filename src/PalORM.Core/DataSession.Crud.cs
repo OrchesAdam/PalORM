@@ -7,35 +7,15 @@ namespace PalORM;
 public sealed partial class DataSession<TProvider>
     where TProvider : IDbProvider
 {
-    /// <summary>软删过滤条件文本（PERF-002，2026-09-23）——只由 Provider 的引用符决定，与实体类型无关；
-    /// 按封闭泛型类型静态缓存一次（每个 Provider 一份）。原先每次 <c>From&lt;T&gt;()</c> 付一次
-    /// QuoteIdentifier 扫描 + 插值。</summary>
-    private static readonly string SoftDeleteFilterCondition =
-        $"{TProvider.QuoteIdentifier("deleted_at")} IS NULL";
-
-    /// <summary>租户过滤条件文本（S5）——条件与参数名都是 (TProvider) 常量，值经
-    /// TProvider.CreateParameter 单次绑定；不再走 FormattableString 格式化。</summary>
-    private static readonly string TenantFilterCondition =
-        $"{TProvider.QuoteIdentifier("tenant_id")} = {_tenantParameterName}";
-
-    /// <summary>G3（2026-10-13 五轮全量重读微项包）：无参默认过滤子句的共享链头节点——
-    /// SoftDelete 过滤的 QueryClause/ClauseNode 原先每次 From&lt;T&gt;() 分配一份，而其全部成分
-    /// （类别/条件串/空参数表）只由 TProvider 决定（SoftDeleteFilterCondition 静态串）。链节点
-    /// 不可变（T5b cons list），跨 builder/跨会话共享天然安全：后续 AddClause 只是在其外包新节点，
-    /// 不触碰既有节点；租户子句携带值，不走共享（每次照建）。</summary>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "S2743",
-        Justification = "按 TProvider 闭合类型分片是刻意的：软删过滤条件含方言引用符（PG/SQLite 双引号与 MySQL 反引号产出不同文本），每个 Provider 一份正是共享的前提（GetByKeySqlSlot 同型抑制先例）。")]
-    private static readonly ClauseNode SoftDeleteFilterNode = new(
-        null,
-        new QueryClause(QueryClauseKind.DefaultFilter, SoftDeleteFilterCondition,
-            System.Array.Empty<ParameterBinding>()));
-
     /// <summary>创建查询构建器——每次调用创建新的 struct QueryBuilder（值类型）。
     /// <para><b>为什么是 struct</b>: 避免每次查询的堆分配。高 QPS 场景(10K+)每秒省 ~2MB 堆分配。</para>
     /// <para><b>为什么每次新建</b>: GORM #7437——条件残留在构建器实例上导致数据错误。全新构建器保证条件隔离。</para>
     /// <para>自动附加: 租户过滤([TenantAware])、软删除过滤([SoftDelete])；会话事务在执行时解析。</para>
     /// <para>ITM-774(r21)：本 doc 原悬空在 DataSession.cs 的 IgnoreFilters 之上（孤儿注释，
     /// 编译产物把两个 summary 并列到 IgnoreFilters 节点）——已迁回方法本体。</para></summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("CodeQuality", "S2696",
+        Justification = "G04：per-T 过滤条件文本缓存（SqlSlots<T> 静态槽），与既有 SqlSlots 缓存族同形态；"
+            + "会话单活动操作契约下无并发写竞争。")]
     public QueryBuilder<T> From<T>() where T : class
     {
         _operationState.EnsureAvailable();
@@ -83,21 +63,21 @@ public sealed partial class DataSession<TProvider>
                 ResilienceGeneration: ResilienceGeneration,
                 OptionsSnapshot: _options,
                 IsTransient: ProviderDelegates.IsTransient,
-                ProviderType: typeof(TProvider),
                 MarkConnectionStateUnknown: ProviderDelegates.MarkStateUnknown,
                 SyncRowRead: PreferSynchronousRowRead,
                 SyncIo: TProvider.PreferSynchronousIo,
                 // D1（2026-12-03）：批分页 COUNT 参数拷贝走 Provider 特化（保留 NpgsqlDbType 等
                 // 扩展类型）——默认三件套会把 PG 数组参数退化为 Unknown，COUNT 与页查询过滤不一致。
-                CopyParameter: TProvider.CopyParameterValue),
+                CopyParameter: TProvider.CopyParameterValue,
+                CreateTypedArrayParameter: TProvider.CreateTypedArrayParameter,
+                ApplyTypeHint: TProvider.ApplyParameterTypeHint),
             tableName, columnNames, _readConnProvider,
-            _options.QueryCache, _options.ValidateQueryColumnOrder, _readConnInvalidator,
-            _readConnReturner, _querySlot));
+            _options.ValidateQueryColumnOrder, _readConnInvalidator,
+            _readConnReturner, _querySlot,
+            MapQueryColumnsByName: _options.MapQueryColumnsByName));
 
-        // ITM-866（r23）：租户值与过滤开关单次快照贯穿——原实现三次读 live 字段
-        //（过滤值捕获 63 行 / 作用域求值 73 行 / TenantScopeCached 91 行），并发
-        // WithTenant 在读间穿插时过滤参数与缓存命名空间可能跨租户（QueryCache 开启时
-        // T1 的过滤结果缓存进 T2 的租户命名空间）。引用读原子，快照后过滤与作用域
+        // ITM-866（r23）：租户值与过滤开关单次快照贯穿——原实现三次读 live 字段，
+        // 并发 WithTenant 在读间穿插时过滤参数可能跨租户。引用读原子，快照后过滤与作用域
         // 由同一定型值构成，builder 局部永不漂移。
         object? tenantId = _tenantId;
         bool ignoreFilters = _ignoreFilters;
@@ -106,30 +86,24 @@ public sealed partial class DataSession<TProvider>
         // 与用户 WHERE 组恒 AND 组合，OrWhere 无法绕过（ITM-401）
         // P1-2：能力标志取合并视图（与上方元数据同一 state 快照，单快照纪律不破坏）
         EntityFeatures features = info.Features;
+        // J01/J02（2026-12-12）：默认过滤从子句链迁到构建态字段（原 G3 共享链头节点已移除）——
+        // WHERE 段按当前 FROM 源生成，存在 JOIN 时按主表名限定；Join 注入的租户过滤复用同一
+        // 参数名（@__tenant0）。软删节点无法限定列名，是 ambiguous column 的结构根因。
+        builder._sessionTenantId = tenantId;
+        builder._sessionIgnoreFilters = ignoreFilters;
         if (!ignoreFilters && (features & EntityFeatures.SoftDelete) != 0)
-            builder.AdoptSharedDefaultFilterNode(SoftDeleteFilterNode);
+            builder._softDeleteFilterCondition = SqlSlots<T>.SoftDeleteFilter ??=
+                $"{TProvider.QuoteIdentifier(PalORM_Runtime.SoftDeleteColumnOrDefault(typeof(T)))} IS NULL";
         if (tenantId is not null && !ignoreFilters && (features & EntityFeatures.TenantAware) != 0)
         {
             // S5：条件文本静态、参数对象单次创建——原 FormattableStringFactory + 格式化
             // 缓存查找 + 参数表每次租户查询都白付一遍。
-            builder.AddDefaultFilter(TenantFilterCondition, _tenantParameterName, tenantId);
-        }
-        // ADR-L：缓存租户作用域与过滤注入同点冻结——查询的租户可见性在此刻定型
-        //（DefaultFilter 已上链），key 作用域同拍快照则二者永不漂移。租户过滤 → 每租户
-        // 命名空间；IgnoreFilters（无论会话是否有租户）/ 非 TenantAware 实体（全量数据）→
-        // __all__ 独立命名空间（全量与过滤数据互不可见）；未 IgnoreFilters 且无租户的会话
-        // → key 原样。2026-10-22 终审 P1-6：IgnoreFilters 分支必须独立于 tenantId，否则
-        // 非租户会话的普通查询与 IgnoreFilters 查询同键互撞。
-        if (ignoreFilters)
-        {
-            builder._cacheTenantScope = "__all__";
-        }
-        else if (tenantId is not null)
-        {
-            // T6：租户过滤作用域走每会话单条目缓存（零拼接）；"__all__" 是 const 无需缓存。
-            builder._cacheTenantScope = (features & EntityFeatures.TenantAware) != 0
-                ? TenantScopeCached(typeof(T), tenantId)
-                : "__all__";
+            // J01：条件由 WHERE 段生成（JOIN 下按主表限定）；参数计数增量与旧单参 DefaultFilter
+            // 子句逐位一致——@__tenant0 占 1 位，用户 @pN 起始编号不变。
+            // G04（2026-12-14）：条件文本按实体列名缓存在 SqlSlots<T>，不再用 Provider 级常量。
+            builder._tenantFilterCondition = SqlSlots<T>.TenantFilter ??=
+                $"{TProvider.QuoteIdentifier(PalORM_Runtime.TenantColumnOrDefault(typeof(T)))} = {_tenantParameterName}";
+            builder._parameterCount += 1;
         }
         return builder;
     }
@@ -149,39 +123,6 @@ public sealed partial class DataSession<TProvider>
                 $"Type '{typeof(T).Name}' has no [Table] attribute.");
         throw new InvalidOperationException(
             $"Type '{typeof(T).Name}' has no generated column metadata.");
-    }
-
-    /// <summary>T6：取（或建）当前实体的租户过滤作用域——同类型命中缓存零分配。
-    /// <paramref name="tenantId"/> 是 From&lt;T&gt; 的单次快照（ITM-866），与过滤参数同源。</summary>
-    private string TenantScopeCached(Type entityType, object tenantId)
-    {
-        TenantScopeEntry? entry = _tenantScopeEntry;
-        // ITM-866：命中判定含 TenantId 值相等——并发 WithTenant 清缓存与本方法写回交错时
-        // 条目可能短暂 stale（Type 相同但租户已变），值校验避免 stale 命中。
-        // N6（2026-10-04 step23 全量复读）：比较改经 TenantValueEquals（装箱原值的 Equals 值比较）
-        // ——原实现 `tenantId as string ?? tenantId.ToString()` 对非 string 租户每次调用
-        // 分配一个 ToString 串（T6 只消了 Scope 拼接，此路径是漏项）。
-        if (entry is not null && entry.Type == entityType
-            && TenantValueEquals(entry.TenantId, tenantId))
-            return entry.Scope;
-        var created = new TenantScopeEntry(entityType, tenantId);
-        _tenantScopeEntry = created;
-        return created.Scope;
-    }
-
-    /// <summary>N6：租户值的命中比较——两侧均非 null（WithTenant 拒绝 null，From&lt;T&gt;
-    /// 在 tenantId 非 null 时才走到本路径）。
-    /// <para><b>语义与旧 ToString 形态的等价性</b>：string 走 Ordinal 值比较（逐位一致）；
-    /// int/long/Guid 等<b>装箱值类型</b>的 <c>Equals(object)</c> 是解箱值比较，与
-    /// ToString 形态比较同判定（这些类型的 ToString 对值单射）且零分配。自定义引用类型
-    /// 从"ToString 相等"变为虚 <c>Equals</c>（默认引用相等）——ITM-866 判别式的文档语义
-    /// 本就是"值相等"，新形态更贴合；租户键的既定用法（数值/Guid/string）不受影响。</para></summary>
-    private static bool TenantValueEquals(object cached, object current)
-    {
-        if (ReferenceEquals(cached, current)) return true;
-        return cached is string cachedString && current is string currentString
-            ? string.Equals(cachedString, currentString, StringComparison.Ordinal)
-            : cached.Equals(current);
     }
 
     // ─── CRUD ────────────────────────────────────────────
@@ -391,11 +332,72 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
+    /// <summary>B05：晋升入参包——8 个注入项收进单一值类型，避免 S107（方法参数上限 7）。</summary>
+    private readonly record struct ReusablePromotionContext(
+        ReusableCrudCommandSlot Slot,
+        Type EntityType,
+        string CommandText,
+        DbTransaction? ActiveTransaction,
+        Func<DbCommand> CreateCommand,
+        Action<DbCommand> BindNew,
+        Func<object, object?>? KeyConverter,
+        bool IsIdentityLongKey);
+
+    /// <summary>B05（2026-12-12 缺陷 S7）：六个 TryAcquire*Command 共用的晋升尾部——
+    /// 「计数→阈值→新建+绑定→发布→淘汰释放→needsPrepare」同构段单点化（原六份逐字复制，
+    /// 修一处漏一处的温床）。各入口保留 binder 门禁、Acquire 快路径与键转换差异，以委托
+    /// 与槽引用注入；晋升为低频路径，每次一次委托分配可忽略。</summary>
+    private DbCommand? PromoteReusableCrudCommand(
+        ReusablePromotionContext context, ref int servedOps, out bool needsPrepare)
+    {
+        needsPrepare = false;
+        servedOps++;
+        if (servedOps < CommandReusePromotionThreshold)
+            return null;
+
+        DbCommand cmd = context.CreateCommand();
+        cmd.CommandText = context.CommandText;
+        cmd.CommandTimeout = _commandTimeoutSeconds;
+        try
+        {
+            context.BindNew(cmd);
+        }
+        catch
+        {
+            // ITM-867：晋升绑定器抛异常时新建命令未注册为会话所有，释放后再抛。
+            cmd.Dispose();
+            throw;
+        }
+        var promoted = new ReusableCrudCommand(
+            context.EntityType, cmd, SnapshotParameterPool(cmd), context.KeyConverter)
+        {
+            AppliedTransaction = context.ActiveTransaction,
+            AppliedTimeoutSeconds = _commandTimeoutSeconds,
+            AppliedCommandText = context.CommandText,
+            IsIdentityLongKey = context.IsIdentityLongKey
+        };
+        ReusableCrudCommand? evicted = context.Slot.Publish(promoted);
+        // F07：晋升计数 + 淘汰槽释放（只清本槽，F07 P1-05 修过槽位互换）。
+        _reusableCommandPromotions++;
+        try
+        {
+            evicted?.Command.Dispose();
+        }
+        catch
+        {
+            context.Slot.Clear();
+            cmd.Dispose();
+            throw;
+        }
+        needsPrepare = TProvider.PrepareReusedCommands;
+        return cmd;
+    }
+
     /// <summary>取可复用的单行 INSERT 命令并把实体绑到参数池。
     /// <para>前 <see cref="CommandReusePromotionThreshold"/>-1 次返回 null，调用方走新建路径
     /// （命令随操作释放，不泄漏）；第 <see cref="CommandReusePromotionThreshold"/> 次建池并晋升，
-    /// 之后只走 <see cref="CrudMetadata.BindInsertValues"/> 写 Value（零 CreateParameter）。</para>
-    /// <para>旧模型程序集未发射 BindInsertValues 时恒返回 null，调用方回退逐行新建命令。</para>
+    /// 之后只走 <see cref="CrudBindings.BindInsertValues"/> 写 Value（零 CreateParameter）。</para>
+    /// <para>B06 前程序集未发射 BindInsertValues 时恒返回 null，调用方回退逐行新建命令。</para>
     /// <para><paramref name="commandText"/> 由调用方按 PL-3/RETURNING 形态算好传入（单一真源，
     /// 与新建路径同文本）；本方法只负责复用判定与绑定。</para>
     /// <para>返回的命令归会话所有（会话释放时统一 Dispose），调用方不得释放。</para></summary>
@@ -405,8 +407,7 @@ public sealed partial class DataSession<TProvider>
         where T : class
     {
         needsPrepare = false;
-        if (plan.BindInsertValues is not { } valuesBinder)
-            return null;
+        Action<DbParameter[], object, int> valuesBinder = plan.Bindings.BindInsertValues;
 
         if (_reusableInsert.Acquire(typeof(T)) is { } reusable)
         {
@@ -417,53 +418,14 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        servedOps++;
-        if (servedOps < CommandReusePromotionThreshold)
-            return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = commandText;
-        cmd.CommandTimeout = _commandTimeoutSeconds;
-        try
-        {
-            plan.BindInsert(cmd, entity, 0);
-        }
-        catch
-        {
-            // ITM-867（r23）：晋升路径绑定器抛异常时新建命令未注册为会话所有，
-            // 释放后再抛——原生句柄不靠终结器延迟回收。
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText
-        };
-        ReusableCrudCommand? evicted = _reusableInsert.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableInsert.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableInsert, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(), cmd => plan.Bindings.BindInsert(cmd, entity, 0), null, false),
+            ref servedOps, out needsPrepare);
     }
 
     /// <summary>S5：取可复用的单行 UPSERT 命令并重绑实体（SaveAsync 非默认键路径）。
-    /// 门禁与 INSERT 槽同口径：旧生成器（无 BindUpsertValues）与租户实体不晋升；
+    /// 门禁与 INSERT 槽同口径：B06 前的生成器（无 BindUpsertValues）与租户实体不晋升；
     /// 命令归会话所有，会话释放时统一 Dispose。</summary>
     private DbCommand? TryAcquireUpsertCommand<T>(
         string commandText, CrudPlan plan, T entity, ref int servedOps, EntityFeatures features,
@@ -471,8 +433,9 @@ public sealed partial class DataSession<TProvider>
         where T : class
     {
         needsPrepare = false;
-        if (plan.BindUpsertValues is not { } valuesBinder || HasTenantFilter(features))
+        if (HasTenantFilter(features))
             return null;
+        Action<DbParameter[], object, int> valuesBinder = plan.Bindings.BindUpsertValues;
 
         if (_reusableUpsert.Acquire(typeof(T)) is { } reusable)
         {
@@ -481,48 +444,10 @@ public sealed partial class DataSession<TProvider>
             return reusable.Command;
         }
 
-        servedOps++;
-        if (servedOps < CommandReusePromotionThreshold)
-            return null;
-
-        DbCommand cmd = CreateCommand(activeTransaction);
-        cmd.CommandText = commandText;
-        try
-        {
-            plan.BindUpsert(cmd, entity);
-        }
-        catch
-        {
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText
-        };
-        ReusableCrudCommand? evicted = _reusableUpsert.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            // F07（2026-12-09，P1-05）：只清本槽——原实现 Upsert 晋升路径误清 Update 槽
-            //（槽位互换），被误清槽的健康命令被无谓丢弃，而本槽的坏命令反而留在槽位。
-            _reusableUpsert.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableUpsert, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(activeTransaction), cmd => plan.Bindings.BindUpsert(cmd, entity), null, false),
+            ref servedOps, out needsPrepare);
     }
 
     /// <summary>取可复用的单行 UPDATE 命令并把实体绑到参数池。
@@ -537,8 +462,9 @@ public sealed partial class DataSession<TProvider>
         where T : class
     {
         needsPrepare = false;
-        if (plan.BindUpdateValues is not { } valuesBinder || tenantFiltered)
+        if (tenantFiltered)
             return null;
+        Action<DbParameter[], object, int> valuesBinder = plan.Bindings.BindUpdateValues;
 
         if (_reusableUpdate.Acquire(typeof(T)) is { } reusable)
         {
@@ -548,48 +474,10 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        servedOps++;
-        if (servedOps < CommandReusePromotionThreshold)
-            return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = updateSql;
-        try
-        {
-            plan.BindUpdate(cmd, entity);
-        }
-        catch
-        {
-            // ITM-867（r23）：同 TryAcquireInsertCommand——绑定器抛异常时释放新建命令
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(typeof(T), cmd, SnapshotParameterPool(cmd))
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = updateSql
-        };
-        ReusableCrudCommand? evicted = _reusableUpdate.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            // F07（2026-12-09，P1-05）：只清本槽——原实现 Update 晋升路径误清 Upsert 槽（槽位互换）。
-            _reusableUpdate.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableUpdate, typeof(T), updateSql, activeTransaction,
+                () => CreateCommand(), cmd => plan.Bindings.BindUpdate(cmd, entity), null, false),
+            ref servedOps, out needsPrepare);
     }
 
     /// <summary>取可复用的单行按主键读命令并重绑键参数（PL-2 扩展，2026-09-25）。
@@ -599,8 +487,8 @@ public sealed partial class DataSession<TProvider>
     /// 同一真源发射）就地写键参数 Value——与新建路径同一键类型转换语义（KeyConversionTests
     /// 契约），参数集合结构零触碰。</para>
     /// <para>C3（2026-10-11）：原 keyProbe 探针命令形态退役——晋升门禁要求
-    /// <see cref="CrudMetadata.ConvertDeleteKey"/> 非空（复合主键 / 旧生成器程序集不晋升，
-    /// 与 <see cref="CrudMetadata.BindUpdateValues"/> 的旧程序集回退判定同模式），委托在晋升时
+    /// <see cref="CrudBindings.ConvertDeleteKey"/> 非空（复合主键 / B06 前的生成器程序集不晋升，
+    /// 与 <see cref="CrudBindings.BindUpdateValues"/> 的旧程序集回退判定同模式），委托在晋升时
     /// 存入槽内、命中分支零注册表查找。</para>
     /// <para><paramref name="commandText"/> 与新建路径同源（GetGetByKeySql 缓存）；本方法只
     /// 负责复用判定与键值绑定。返回的命令归会话所有（会话释放时统一 Dispose），调用方不得释放；
@@ -636,62 +524,24 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        _getByKeyReadOps++;
-        if (_getByKeyReadOps < CommandReusePromotionThreshold)
+        // 晋升门禁：单键转换委托缺失（复合主键 / B06 前的生成器程序集）永不晋升。
+        if (plan.Bindings.ConvertDeleteKey is not { } promotedConverter)
             return null;
-
-        // 晋升门禁：单键转换委托缺失（复合主键 / 旧生成器程序集）永不晋升——每次调用走
-        // 下方外的新建路径。P1-2：元数据经合并视图由调用方传入（同一 state 快照，ITM-703 单快照纪律）。
-        if (plan.ConvertDeleteKey is not { } promotedConverter)
-            return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = commandText;
-        cmd.CommandTimeout = _commandTimeoutSeconds;
-        try
-        {
-            BindGeneratedKeyParameter<T>(info, cmd, key);
-            BindDefaultFilterParameters(cmd, info.Features);
-        }
-        catch
-        {
-            // ITM-867（r23）：BindGeneratedKeyParameter 的 Convert.ChangeType 可抛
-            //（ITM-743 登记形态），释放新建命令后再抛
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(
-            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText,
-            IsIdentityLongKey = plan.IsIdentityLongKey
-        };
-        ReusableCrudCommand? evicted = _reusableGetByKey.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableGetByKey.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableGetByKey, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(),
+                cmd =>
+                {
+                    BindGeneratedKeyParameter<T>(info, cmd, key);
+                    BindDefaultFilterParameters(cmd, info.Features);
+                },
+                promotedConverter, plan.Bindings.IsIdentityLongKey),
+            ref _getByKeyReadOps, out needsPrepare);
     }
 
     /// <summary>取可复用的单行物理 DELETE 命令（R3，2026-10-12）——GetByKey 槽的同型第四槽：
-    /// 键值经 <see cref="CrudMetadata.ConvertDeleteKey"/> 就地写池参数（与 BindDelete 的 @p0
-    /// 同一真源）。租户实体/复合主键/旧生成器程序集不晋升（与 GetByKey 槽同门禁）；
+    /// 键值经 <see cref="CrudBindings.ConvertDeleteKey"/> 就地写池参数（与 BindDelete 的 @p0
+    /// 同一真源）。租户实体/复合主键/B06 前的生成器程序集不晋升（与 GetByKey 槽同门禁）；
     /// 返回的命令归会话所有，调用方不得释放。</summary>
     private DbCommand? TryAcquireDeleteCommand<T>(
         string commandText, object key, CrudPlan plan, EntityRuntimeInfo info, DbTransaction? activeTransaction,
@@ -713,58 +563,23 @@ public sealed partial class DataSession<TProvider>
             return reused;
         }
 
-        _deleteWriteOps++;
-        if (_deleteWriteOps < CommandReusePromotionThreshold)
-            return null;
-
         // P1-2：元数据经调用方传入（合并视图，同一 state 快照）
-        if (plan.ConvertDeleteKey is not { } promotedConverter)
+        if (plan.Bindings.ConvertDeleteKey is not { } promotedConverter)
             return null;
-
-        DbCommand cmd = CreateCommand();
-        cmd.CommandText = commandText;
-        cmd.CommandTimeout = _commandTimeoutSeconds;
-        try
-        {
-            BindGeneratedKeyParameter<T>(info, cmd, key);
-            BindDefaultFilterParameters(cmd, info.Features);
-        }
-        catch
-        {
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(
-            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText,
-            IsIdentityLongKey = plan.IsIdentityLongKey
-        };
-        ReusableCrudCommand? evicted = _reusableDelete.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableDelete.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableDelete, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(),
+                cmd =>
+                {
+                    BindGeneratedKeyParameter<T>(info, cmd, key);
+                    BindDefaultFilterParameters(cmd, info.Features);
+                },
+                promotedConverter, plan.Bindings.IsIdentityLongKey),
+            ref _deleteWriteOps, out needsPrepare);
     }
 
     /// <summary>S5：取可复用的软删除命令（[SoftDelete] 的 UPDATE deleted_at）。门禁与物理
-    /// 删除槽同口径：租户实体/复合主键/旧生成器不晋升；键值经 ConvertDeleteKey 就地写。</summary>
+    /// 删除槽同口径：租户实体/复合主键/B06 前的生成器不晋升；键值经 ConvertDeleteKey 就地写。</summary>
     private DbCommand? TryAcquireSoftDeleteCommand<T>(
         string commandText, object key, CrudPlan plan, EntityRuntimeInfo info, DbTransaction? activeTransaction,
         out bool needsPrepare)
@@ -782,56 +597,20 @@ public sealed partial class DataSession<TProvider>
             return reusable.Command;
         }
 
-        _softDeleteWriteOps++;
-        if (_softDeleteWriteOps < CommandReusePromotionThreshold)
+        if (plan.Bindings.ConvertDeleteKey is not { } promotedConverter)
             return null;
-
-        if (plan.ConvertDeleteKey is not { } promotedConverter)
-            return null;
-
-        DbCommand cmd = CreateCommand(activeTransaction);
-        cmd.CommandText = commandText;
-        try
-        {
-            BindGeneratedKeyParameter<T>(info, cmd, key);
-        }
-        catch
-        {
-            cmd.Dispose();
-            throw;
-        }
-        var promoted = new ReusableCrudCommand(
-            typeof(T), cmd, SnapshotParameterPool(cmd), promotedConverter)
-        {
-            AppliedTransaction = activeTransaction,
-            AppliedTimeoutSeconds = _commandTimeoutSeconds,
-            AppliedCommandText = commandText,
-            IsIdentityLongKey = plan.IsIdentityLongKey
-        };
-        ReusableCrudCommand? evicted = _reusableSoftDelete.Publish(promoted);
-        // F07：晋升计数（测试观测交替实体负载下不随调用次数增长）
-        _reusableCommandPromotions++;
-        // 淘汰槽已离开槽位：释放失败只影响资源回收，不改变本次晋升结果——
-        // 原'释放失败即置空并弃新槽'是为避免坏命令留在唯一槽位，双槽下无需连带丢弃。
-        try
-        {
-            evicted?.Command.Dispose();
-        }
-        catch
-        {
-            // F07：淘汰槽释放失败 → 与单槽时代同语义地退役整个槽并向上抛（释放失败意味着
-            // 命令/驱动可能处于坏状态，不宜继续复用；原实现置空唯一槽，这里清空两槽）。
-            _reusableSoftDelete.Clear();
-            cmd.Dispose();
-            throw;
-        }
-        needsPrepare = TProvider.PrepareReusedCommands;
-        return cmd;
+        return PromoteReusableCrudCommand(
+            new(_reusableSoftDelete, typeof(T), commandText, activeTransaction,
+                () => CreateCommand(activeTransaction),
+                cmd => BindGeneratedKeyParameter<T>(info, cmd, key),
+                promotedConverter, plan.Bindings.IsIdentityLongKey),
+            ref _softDeleteWriteOps, out needsPrepare);
     }
 
     /// <summary>单行 UPDATE 的结果校验与乐观锁 version 回填（复用与非复用路径共用，PL-2 抽出）。
-    /// 语义与抽出前 UpdateCoreAsync 内联实现逐位一致。</summary>
-    private static int ApplyUpdateOutcome<T>(
+    /// 语义与抽出前 UpdateCoreAsync 内联实现逐位一致；T3（2026-12-15）：自有事务内递增走
+    /// 事务上下文的版本日志，确认回滚时还原（同对象连续更新仍拿新版本）。</summary>
+    private int ApplyUpdateOutcome<T>(
         CrudPlan plan, T entity, int affectedRows, List<DeferredVersionIncrement>? deferredVersionIncrements)
         where T : class
     {
@@ -846,11 +625,17 @@ public sealed partial class DataSession<TProvider>
                 $"Concurrency update for '{typeof(T).Name}' affected {affectedRows} rows.");
         // ITM-556：批量路径下语句成功 ≠ 事务提交——立即抬内存 version 会在整批回滚后
         // 与 DB 失同步（重试假 ConcurrencyConflictException）。批量调用方传入暂存清单，
-        // 提交成功后统一回放；单条 UpdateAsync 保持原语义（语句成功即回填）。
+        // 提交成功后统一回放；单条/部分更新保持语句成功即回填，回滚由版本日志还原。
         if (deferredVersionIncrements is null)
-            plan.IncrementVersion(entity);
+        {
+            if (!_operationState.TryIncrementVersionTracked(
+                    entity, plan.ReadVersion, plan.WriteVersion, plan.IncrementVersion))
+                plan.IncrementVersion(entity);
+        }
         else
+        {
             DeferVersionIncrement(plan.IncrementVersion, entity, deferredVersionIncrements);
+        }
         return affectedRows;
     }
 
@@ -878,7 +663,13 @@ public sealed partial class DataSession<TProvider>
             _entity = entity;
         }
 
-        internal void Apply() => _increment(_entity);
+        /// <summary>T3：外层事务仍在进行时登记回滚日志（提交后由事务上下文丢弃）。</summary>
+        internal void Apply(CrudMetadata metadata, SessionOperationState operationState)
+        {
+            if (!operationState.TryIncrementVersionTracked(
+                    _entity, metadata.ReadVersion, metadata.WriteVersion, _increment))
+                _increment(_entity);
+        }
     }
 
     private async ValueTask<T> InsertCoreAsync<T>(
@@ -894,7 +685,7 @@ public sealed partial class DataSession<TProvider>
         // S1：回填委托与主键列名并入同一静态视图，Insert 路径不再读 CurrentState 快照。
         EntityRuntimeInfo info = GetEntityInfo<T>();
         CrudPlan plan = GetCrudPlan<T>(info);
-        if (plan.InsertColumns.Count == 0)
+        if (plan.Columns.Insert.Count == 0)
             throw new InvalidOperationException(
                 $"Type '{typeof(T).Name}' has no generated insert metadata.");
         // 刀2：事务单次取用贯穿槽路径与执行（原槽内每次重取，长事务写循环每行多一次锁）
@@ -907,14 +698,14 @@ public sealed partial class DataSession<TProvider>
         //（拆账 .ai/perf-probe/TxPathDiag.cs：该段约占 InsertAsync 路径 3.1 µs/条）。
         // 其余形态：PG/SQLite 走 RETURNING，MySQL 走 LAST_INSERT_ID。
         string commandText;
-        if (plan.InsertNoReturning)
+        if (plan.Bindings.InsertNoReturning)
             commandText = sqls.Insert;
         else if (TProvider.SupportsReturningClause)
             commandText = sqls.InsertReturning;
         else
             commandText = sqls.InsertWithLastInsertId;
 
-        // PL-2：命令/参数复用路径。未晋升（前两次或旧模型程序集）时返回 null，
+        // PL-2：命令/参数复用路径。未晋升（前两次或B06 前程序集）时返回 null，
         // 走下方新建路径——命令随操作释放，不泄漏。
         DbCommand? reusedInsert = TryAcquireInsertCommand(
             commandText, plan, entity, ref _insertWriteOps, activeTransaction, out bool prepareInsert);
@@ -933,7 +724,7 @@ public sealed partial class DataSession<TProvider>
             {
                 cmd.CommandText = commandText;
                 cmd.CommandTimeout = _commandTimeoutSeconds;
-                plan.BindInsert(cmd, entity, 0);
+                plan.Bindings.BindInsert(cmd, entity, 0);
                 ownsCommand = true;
             }
             catch
@@ -949,7 +740,7 @@ public sealed partial class DataSession<TProvider>
         {
             try
             {
-                if (plan.InsertNoReturning)
+                if (plan.Bindings.InsertNoReturning)
                 {
                     int affected = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false);
                     if (affected != 1)
@@ -994,7 +785,7 @@ public sealed partial class DataSession<TProvider>
         // v5.6.0 收窄路径：RETURNING 只回主键（生成器保守判定，见 CrudBindings.InsertReturningKeyOnly）。
         // 结果集与插入值恒等——整行物化等价于返回调用方实体 + 回填 ID；
         // 标量读取省去 reader 行缓冲与整行物化（宽表实体分配 −1 实体 −N 列读取）。
-        if (plan.InsertReturningKeyOnly)
+        if (plan.Bindings.InsertReturningKeyOnly)
         {
             long? narrowId = NormalizeGeneratedId(await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Insert, ct).ConfigureAwait(false));
             if (narrowId is null)
@@ -1008,34 +799,58 @@ public sealed partial class DataSession<TProvider>
         if (!await ReadAsync(reader, ct).ConfigureAwait(false))
             throw new InvalidOperationException($"INSERT failed for '{typeof(T).Name}'.");
 
-        T materialized = ((Func<DbDataReader, T>)plan.RowFactory)(reader);
-        execution.Completion.Complete(1);
-        // 回填对齐 MySQL 路径（ITM-325）；S1：回填委托与主键列名来自同一注册期静态视图；
-        // 2026-10-20：ordinal 也在注册期算好（RowFactory 与 RETURNING 同列序），命中路径免名称查找。
-        if (info.SetId is { } backfill && info.PkColumn is { } pkColumn)
+        // M2（2026-12-15）：先读原始主键并做 CLR 范围校验，再物化/回填——越界 int 在
+        // RowFactory/SetId 的窄化赋值会静默回绕成负数，必须在任何窄化之前拒绝。
+        long? generatedId = null;
+        if (info.SetId is not null && info.PkColumn is { } pkColumn)
         {
             int pkOrdinal = plan.PkOrdinal >= 0 ? plan.PkOrdinal : reader.GetOrdinal(pkColumn);
             if (!await reader.IsDBNullAsync(pkOrdinal, ct).ConfigureAwait(false)
-                && NormalizeGeneratedId(reader.GetValue(pkOrdinal)) is { } generatedId)
-                BackfillGeneratedId(backfill, entity, generatedId);
+                && NormalizeGeneratedId(reader.GetValue(pkOrdinal)) is { } rawId)
+            {
+                EnsureGeneratedIdInRange(typeof(T), rawId);
+                generatedId = rawId;
+            }
         }
+        T materialized = ((Func<DbDataReader, T>)plan.Bindings.RowFactory)(reader);
+        execution.Completion.Complete(1);
+        // 回填对齐 MySQL 路径（ITM-325）；S1：回填委托与主键列名来自同一注册期静态视图；
+        // 2026-10-20：ordinal 也在注册期算好（RowFactory 与 RETURNING 同列序），命中路径免名称查找。
+        if (info.SetId is { } backfill && generatedId is { } id)
+            BackfillGeneratedId(backfill, entity, id);
         return materialized;
     }
 
-    /// <summary>生成 ID 回填（TX-004，2026-09-23）：会话处于<b>自开事务</b>（提交权在 PalORM）时
+    /// <summary>生成 ID 回填（TX-004，2026-09-23；T1 修订 2026-12-15：延迟队列挂在当前事务
+    /// 上下文，嵌套事务被拒时不影响外层）：会话处于<b>自开事务</b>（提交权在 PalORM）时
     /// 延迟到提交成功后回放——中途回滚会让实体持有已不存在行的 ID，再 SaveAsync 因
     /// HasDefaultKey=false 改走 UPSERT/UPDATE 打向不存在主键（静默数据损坏）。
     /// 外部事务（提交权在调用方）与无事务路径保持立即回填：提交时点不可知，延迟会让回填永不发生。
-    /// <para><b>version 不延迟</b>：单条 UpdateAsync 的内存 version 仍立即抬升。同一事务内对同一实体
-    /// 连续两次 Update 时，延迟会让第二次用旧 version 匹配已抬升的行（0 行 → 假冲突）；
-    /// 而回滚后 version 领先只是响亮且可恢复的假冲突，不是静默损坏（与批量路径 ITM-556 的取舍不同）。</para></summary>
+    /// <para><b>version 不延迟</b>：单条 UpdateAsync 的内存 version 仍立即抬升，由 T3 的回滚
+    /// 日志在确认回滚时还原（见 <see cref="ApplyUpdateOutcome{T}"/>）。</para></summary>
     private void BackfillGeneratedId<TEntity>(Action<object, long> backfill, TEntity entity, long id)
         where TEntity : class
     {
-        if (_operationState.DefersPostCommitActions)
-            _operationState.AddPostCommitBackfill(backfill, entity, id);
-        else
+        // M2（2026-12-15）：范围校验先于排入延迟回填队列/立即赋值——自管事务下抛异常会回滚，
+        // 自动提交已写入时报告数据库实际 ID 与处理指引（不自动重插）。
+        EnsureGeneratedIdInRange(typeof(TEntity), id);
+        if (!_operationState.TryAddPostCommitBackfill(backfill, entity, id))
             backfill(entity, id);
+    }
+
+    /// <summary>M2：生成主键 CLR 范围校验——上界来自生成元数据（int.MaxValue / long.MaxValue），
+    /// 旧生成器未显式发射该键时按 long.MaxValue 放行（兼容）。</summary>
+    private static void EnsureGeneratedIdInRange(Type entityType, long id)
+    {
+        if (!PalORM_Runtime.TryGetMaxGeneratedId(entityType, out long max))
+            return;
+        if (id <= max)
+            return;
+        throw new OverflowException(
+            $"Generated key {id} for '{entityType.Name}' exceeds the CLR primary key range (maximum {max}). "
+            + "The database assigned an out-of-range id; the row may have been written with that id. "
+            + "Use a wider CLR key type (long) for long-lived tables, and re-query the actual row instead of "
+            + "retrying the insert.");
     }
 
     /// <summary>MySQL 路径——INSERT + SELECT LAST_INSERT_ID() 合并为单次 ExecuteScalarAsync。
@@ -1156,10 +971,11 @@ public sealed partial class DataSession<TProvider>
             // 绑定顺序 = SET/主键（@p0..@pK）→ 守卫（@p(K+1)..）→ 默认过滤（@__tenant0 命名参数）。
             await using DbCommand guardedCmd = CreateCommand(activeTransaction);
             guardedCmd.CommandTimeout = _commandTimeoutSeconds;
-            plan.BindUpdate(guardedCmd, entity);
+            plan.Bindings.BindUpdate(guardedCmd, entity);
             int guardBase = guardedCmd.Parameters.Count;
-            guardedCmd.CommandText = AppendWriteGuard(updateSql, writeGuard, guardBase);
-            BindFormattableParameters(guardedCmd, writeGuard, guardBase);
+            var formattedGuard = FormattableSqlFormatter.FormatCommandSql(writeGuard, guardBase, TProvider.Dialect);
+            guardedCmd.CommandText = AppendWriteGuard(updateSql, formattedGuard);
+            BindFormattableParameters(guardedCmd, formattedGuard, guardBase);
             BindDefaultFilterParameters(guardedCmd, info.Features);
 
             int guardedRows = await ExecuteWriteRowsAsync(
@@ -1185,7 +1001,7 @@ public sealed partial class DataSession<TProvider>
         await using DbCommand cmd = CreateCommand(activeTransaction);
         cmd.CommandText = updateSql;
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        plan.BindUpdate(cmd, entity);
+        plan.Bindings.BindUpdate(cmd, entity);
         BindDefaultFilterParameters(cmd, info.Features);
 
         // P2-1：直调重载——省掉 async lambda 的委托与 display class（实测约 208 B/行）
@@ -1197,9 +1013,8 @@ public sealed partial class DataSession<TProvider>
     // （裸 @pN 与空守卫在公开入口已拒绝），拼接成分不含任何调用方值文本。
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
         Justification = "Guard values are bound as @pN parameters; only generated SQL text and placeholder names are concatenated.")]
-    private static string AppendWriteGuard(string sql, FormattableString guard, int guardBase)
-        => sql + " AND (" + FormattableSqlFormatter.FormatCached(
-            guard.Format, guardBase, guard.ArgumentCount, TProvider.Dialect) + ")";
+    private static string AppendWriteGuard(string sql, in FormattableCommandSql guard)
+        => sql + " AND (" + guard.Sql + ")";
 
     /// <summary>按主键删除。[SoftDelete] 实体执行 UPDATE deleted_at，否则物理 DELETE。</summary>
     public ValueTask<int> DeleteAsync<T>(object key, CancellationToken ct = default)
@@ -1255,8 +1070,9 @@ public sealed partial class DataSession<TProvider>
             if (writeGuard is not null)
             {
                 int guardBase = cmd.Parameters.Count;
-                cmd.CommandText = AppendWriteGuard(softDeleteSql, writeGuard, guardBase);
-                BindFormattableParameters(cmd, writeGuard, guardBase);
+                var formattedGuard = FormattableSqlFormatter.FormatCommandSql(writeGuard, guardBase, TProvider.Dialect);
+                cmd.CommandText = AppendWriteGuard(softDeleteSql, formattedGuard);
+                BindFormattableParameters(cmd, formattedGuard, guardBase);
             }
             else
             {
@@ -1298,8 +1114,9 @@ public sealed partial class DataSession<TProvider>
         if (writeGuard is not null)
         {
             int guardBase = delCmd.Parameters.Count;
-            delCmd.CommandText = AppendWriteGuard(commandText, writeGuard, guardBase);
-            BindFormattableParameters(delCmd, writeGuard, guardBase);
+            var formattedGuard = FormattableSqlFormatter.FormatCommandSql(writeGuard, guardBase, TProvider.Dialect);
+            delCmd.CommandText = AppendWriteGuard(commandText, formattedGuard);
+            BindFormattableParameters(delCmd, formattedGuard, guardBase);
         }
         else
         {
@@ -1466,6 +1283,12 @@ public sealed partial class DataSession<TProvider>
         /// <summary>带租户后缀的 DELETE 全句（单值）。</summary>
         public static string? DeleteWithTenant;
 
+        /// <summary>G04（2026-12-14）：软删过滤条件文本（per-T；列名由模型发射）。</summary>
+        public static string? SoftDeleteFilter;
+
+        /// <summary>G04：租户过滤条件文本（per-T；列名由模型发射）。</summary>
+        public static string? TenantFilter;
+
         /// <summary>CountAsync 基底句（SELECT COUNT(*) FROM …；无过滤形态）。</summary>
         public static string? CountBase;
 
@@ -1490,33 +1313,13 @@ public sealed partial class DataSession<TProvider>
         public static bool? UpdateArraySupported;
         public static bool? UpsertArraySupported;
 
-        /// <summary>E 方案（ADR-R 2026-10-25）：SQLite json_each 键集合形态的能力缓存
-        ///（每 (TProvider, T) 只探测一次）。false 含两类：首键非整型（形态不适用）与
-        /// 引擎探测失败（消费方自带旧 e_sqlite3 bundle，JSON1 未编译开启）——均回退 IN 形态。
-        /// 2026-11-05：读侧多键读（<c>GetByKeyManyAsync</c>）复用同一能力位（引擎能力与
-        /// 读写方向无关）。</summary>
-        public static bool? JsonEachDeleteSupported;
+        /// <summary>C10（2026-12-12 缺陷 10）：json_each 形态的测试强制位——夹具锁定 IN 池化
+        /// 路径时置 true（原实现直接写能力位，与按连接串指纹键控的能力缓存语义冲突）。
+        /// 生产路径无消费方；internal 不进公共 API 面。</summary>
+        internal static bool ForceJsonEachInForm;
 
-        /// <summary>F09（2026-12-04，P1-05）：json_each 引擎探测的单飞载体——并发首次调用
-        /// 只发起一次探测，其余等待同一 Task。原实现并发调用各自在主连接上执行探测，
-        /// 并行读作用域下会撞主连接的并发限制。</summary>
-        internal static Task<bool>? JsonEachProbeTask;
-
-        /// <summary>F09：取或创建单飞探测任务（赋值收进静态方法 —— S2696）。</summary>
-        internal static Task<bool> JsonEachProbeTaskOrStart(Func<Task<bool>> factory)
-            => JsonEachProbeTask ??= factory();
-
-        /// <summary>C01（2026-12-06）：MySQL JSON_TABLE 键集合形态的能力缓存（每 (TProvider, T)
-        /// 只探测一次）。false 含 MySQL &lt; 8.0.4 / MariaDB（无 JSON_TABLE 表函数）与连接级失败
-        /// 两类——均回退 IN 形态。读写方向共用同一能力位（引擎能力与方向无关）。</summary>
-        public static bool? JsonTableSupported;
-
-        /// <summary>C01：JSON_TABLE 引擎探测的单飞载体——并发首次调用只探一次（同 json_each）。</summary>
-        internal static Task<bool>? JsonTableProbeTask;
-
-        /// <summary>C01：取或创建单飞探测任务（赋值收进静态方法 —— S2696）。</summary>
-        internal static Task<bool> JsonTableProbeTaskOrStart(Func<Task<bool>> factory)
-            => JsonTableProbeTask ??= factory();
+        /// <summary>C10：JSON_TABLE 形态的测试强制位（同 <see cref="ForceJsonEachInForm"/>）。</summary>
+        internal static bool ForceJsonTableInForm;
 
         /// <summary>B02（2026-12-04，P2-05）：SQL 槽代际——所有由注册表（表名/列集/过滤位）
         /// 派生的静态 SQL 槽共享一个代际号；<c>DataSessionCache.ClearForTesting</c> 递增
@@ -1525,20 +1328,16 @@ public sealed partial class DataSession<TProvider>
         /// 写入口唯一：<see cref="EnsureSqlSlotsGeneration"/>（S2696）。</summary>
         public static int SqlSlotGeneration = -1;
 
-        /// <summary>B02：代际校验与失效（单点入口，见 <see cref="SqlSlotGeneration"/>）。</summary>
+        /// <summary>B02：代际校验与失效（单点入口，见 <see cref="SqlSlotGeneration"/>）。
+        /// P1-1（2026-12-14）：清理范围扩到全部 22 个 SQL 文本槽，清单唯一定义在
+        /// <see cref="SlotClearers"/>；新增槽族必须登记，否则 SqlSlotsGenerationTests 红。</summary>
         public static void EnsureSqlSlotsGeneration()
         {
             int current = Volatile.Read(ref QueryBuilderShared.QualifiedColumnVersion);
             if (SqlSlotGeneration == current)
                 return;
-            GetByKeyManyJsonEach[0] = GetByKeyManyJsonEach[1] = GetByKeyManyJsonEach[2] = GetByKeyManyJsonEach[3] = null;
-            GetByKeyManyArray[0] = GetByKeyManyArray[1] = GetByKeyManyArray[2] = GetByKeyManyArray[3] = null;
-            for (int slot = 0; slot < GetByKeyManyJsonTable.Length; slot++)
-                GetByKeyManyJsonTable[slot] = null;
-            UpsertGuarded[0] = UpsertGuarded[1] = UpsertGuarded[2] = UpsertGuarded[3] = null;
-            UpsertGuardedShape[0] = UpsertGuardedShape[1] = UpsertGuardedShape[2] = UpsertGuardedShape[3] = null;
-            QuotedTableName = null;
-            InsertReturningQuotedColumns = null;
+            for (int i = 0; i < SlotClearers.Length; i++)
+                SlotClearers[i]();
             SqlSlotGeneration = current;
         }
 
@@ -1558,9 +1357,10 @@ public sealed partial class DataSession<TProvider>
         /// <summary>S1：多行 INSERT ... RETURNING 的引用列清单（(TProvider, T) 恒定）。</summary>
         public static string? InsertReturningQuotedColumns;
 
-        /// <summary>UPSERT 守卫后的完整 SQL：bit0=租户，bit1=软删（2026-12-04 软删面并入；
-        /// slot 0 = 无守卫不缓存）。MySQL 的 IF(...) 包装含正则，缓存后消除每次 UPSERT 的
-        /// Regex.Replace；槽位键含会话态位，不同守卫组合不会复用错误 SQL。</summary>
+        /// <summary>UPSERT 守卫后的完整 SQL：bit0=租户，bit1=软删（2026-12-04 软删面并入）。
+        /// G01（2026-12-14）：slot 0（无守卫）也进槽——生成器改发切段描述
+        /// （<see cref="UpsertSqlParts"/>）后必须经模板拼装，原「slot 0 直接返回生成串」
+        /// 的零成本直取不再成立；拼装只在首次构建一次，之后命中零分配。</summary>
         public static readonly string?[] UpsertGuarded = new string?[4];
 
         /// <summary>UPSERT 守卫后的冲突子句片段（批量 UPSERT，无 RETURNING）：槽位布局同
@@ -1572,6 +1372,34 @@ public sealed partial class DataSession<TProvider>
         /// 实参仍先求值，Provider 实现每次返回新串（SQLite 无内嵌引号时走 string.Concat）。
         /// 表名在类型级恒定，缓存后命中路径零分配；标识符校验在首次构建时执行一次。</summary>
         public static string? QuotedTableName;
+
+        /// <summary>槽清单单一真源：每项清一个 SQL 文本槽（共 22 个）。声明必须在全部槽字段
+        /// 之后（静态初始化顺序：前置声明会让 nullable 分析判字段尚未赋值）。</summary>
+        private static readonly Action[] SlotClearers =
+        [
+            static () => Array.Clear(GetAll),
+            static () => Array.Clear(SoftDeleteUpdate),
+            static () => Array.Clear(RestoreUpdate),
+            static () => AnyBase = null,
+            static () => AnyBareLimit = null,
+            static () => Array.Clear(AnyComposed),
+            static () => Array.Clear(UpdateWithFilters),
+            static () => DeleteWithTenant = null,
+            static () => SoftDeleteFilter = null,
+            static () => TenantFilter = null,
+            static () => CountBase = null,
+            static () => Array.Clear(CountComposed),
+            static () => AggregateSuffix = null,
+            static () => Array.Clear(AggregateFilteredSuffix),
+            static () => CommandSqls = null,
+            static () => Array.Clear(GetByKeyManyJsonEach),
+            static () => Array.Clear(GetByKeyManyArray),
+            static () => Array.Clear(GetByKeyManyJsonTable),
+            static () => InsertReturningQuotedColumns = null,
+            static () => Array.Clear(UpsertGuarded),
+            static () => Array.Clear(UpsertGuardedShape),
+            static () => QuotedTableName = null,
+        ];
 
         /// <summary>引用表名的静态取用器（首次构建后命中零分配）。</summary>
         public static string QuotedTableNameOrBuilt(string tableName)
@@ -1671,7 +1499,7 @@ public sealed partial class DataSession<TProvider>
     // 实测 20× 塌方（P50 6.6→133.7µs，8.65×于地板），短迭代批项不可见。入口回到 async 形态
     //（写落在 async 体内被包含），G2 的状态机盒收益（~72-96B，[推断]级）不构成重开理由。
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3776",
-        Justification = "超时解包作为独立 catch 分支叠加在既有「直调、重试、熔断」编排上；把异常翻译抽走会把同一段控制流的两个关注点拆到两处，可读性反而下降")]
+        Justification = "超时解包作为独立 catch 分支叠加在既有「直调、重试」编排上；把异常翻译抽走会把同一段控制流的两个关注点拆到两处，可读性反而下降")]
     private async ValueTask<T?> GetByKeyEntryAsync<T>(object key, CancellationToken ct)
         where T : class
     {
@@ -1703,48 +1531,13 @@ public sealed partial class DataSession<TProvider>
                     ct).ConfigureAwait(false);
             }
 
-            // v5.4 弹性接入：按主键查询为无事务只读路径时经会话弹性策略（重试/熔断）。
-            // C10/C12（2026-10-12 审读重开落地）：直通分支免闭包直调（A2/ExecuteReadScalarAsync
-            // 同型）——闭包捕获 + 异步状态机是每读固定成本，直通时弹性语义本就不参与，包装纯属
-            // 浪费；非直通分支才构造捕获委托（重试需要）。
-            // S3：成功路径零弹性。无事务且会话尚未配置/物化弹性时，首次尝试直接执行；
-            // 只有失败才物化执行器并续跑剩余重试。会话级熔断器从 Closed 起步，首次失败前
-            // 无需 Enter 检查；进程级熔断与总预算仍走执行器（必须先查共享开闸状态/总预算）。
-            if (activeTransaction is not null || !ResilienceConfigured)
-            {
-                return await GetByKeyCoreAsync<T>(info, activeTransaction, key, ct).ConfigureAwait(false);
-            }
-            if (DirectFirstReadAllowed)
-            {
-                try
-                {
-                    return await GetByKeyCoreAsync<T>(info, activeTransaction, key, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
-                {
-                    ResilienceExecutor executor = Resilience;
-                    if (_options.MaxRetries > 0)
-                    {
-                        return await executor.ExecuteAfterFirstFailureAsync(
-                            static (state, token) => state.Session.GetByKeyCoreAsync<T>(
-                                state.Info, state.Tx, state.Key, token).AsTask(),
-                            (Session: this, Info: info, Tx: activeTransaction, Key: key),
-                            ct).ConfigureAwait(false);
-                    }
-                    executor.RecordDirectFailure(ex);
-                    throw;
-                }
-            }
-            ResilienceExecutor getByKeyExecutor = Resilience;
-            if (getByKeyExecutor.IsPassThrough)
-            {
-                return await GetByKeyCoreAsync<T>(info, activeTransaction, key, ct).ConfigureAwait(false);
-            }
-            // R4-λ:static lambda + 值元组状态,闭包归零
-            return await getByKeyExecutor.ExecuteAsync(
-                static (state, token) => state.Session.GetByKeyCoreAsync<T>(state.Info, state.Tx, state.Key, token).AsTask(),
+            // B05：四处读入口的弹性编排合为 ExecuteReadWithResilienceAsync 单点
+            //（首发直路 / IsPassThrough 直通 / 瞬时失败续跑语义逐位不变）。
+            return await ExecuteReadWithResilienceAsync(
+                static (state, token) => state.Session.GetByKeyCoreAsync<T>(
+                    state.Info, state.Tx, state.Key, token).AsTask(),
                 (Session: this, Info: info, Tx: activeTransaction, Key: key),
-                ct).ConfigureAwait(false);
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1880,43 +1673,12 @@ public sealed partial class DataSession<TProvider>
             EntityRuntimeInfo info = GetEntityInfo<T>();
             DbTransaction? activeTransaction = GetActiveTransaction();
 
-            // S3：成功路径零弹性（同 GetByKeyEntryAsync）：无事务且未物化弹性时首次直接执行，
-            // 失败后才进入执行器续跑剩余重试。进程级熔断/总预算仍走执行器。
-            if (activeTransaction is not null || !ResilienceConfigured)
-            {
-                return await GetAllCoreAsync<T>(info, activeTransaction, ct).ConfigureAwait(false);
-            }
-            if (DirectFirstReadAllowed)
-            {
-                try
-                {
-                    return await GetAllCoreAsync<T>(info, activeTransaction, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && TProvider.IsTransient(ex))
-                {
-                    ResilienceExecutor executor = Resilience;
-                    if (_options.MaxRetries > 0)
-                    {
-                        return await executor.ExecuteAfterFirstFailureAsync(
-                            static (state, token) => state.Session.GetAllCoreAsync<T>(
-                                state.Info, state.Tx, token).AsTask(),
-                            (Session: this, Info: info, Tx: activeTransaction),
-                            ct).ConfigureAwait(false);
-                    }
-                    executor.RecordDirectFailure(ex);
-                    throw;
-                }
-            }
-            ResilienceExecutor getAllExecutor = Resilience;
-            if (getAllExecutor.IsPassThrough)
-            {
-                return await GetAllCoreAsync<T>(info, activeTransaction, ct).ConfigureAwait(false);
-            }
-            // R4-λ:static lambda + 值元组状态,闭包归零
-            return await getAllExecutor.ExecuteAsync(
-                static (state, token) => state.Session.GetAllCoreAsync<T>(state.Info, state.Tx, token).AsTask(),
+            // B05：与 GetByKey / GetByKeyMany / 聚合标量共用弹性编排单点。
+            return await ExecuteReadWithResilienceAsync(
+                static (state, token) => state.Session.GetAllCoreAsync<T>(
+                    state.Info, state.Tx, token).AsTask(),
                 (Session: this, Info: info, Tx: activeTransaction),
-                ct).ConfigureAwait(false);
+                activeTransaction, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -2089,8 +1851,8 @@ public sealed partial class DataSession<TProvider>
             _operationState.PrewarmCurrentOperationOwner();
 
         // P-opt-2（2026-12-04）：弹性配置不再强制回退对象重载——类型化路径自带弹性编排
-        // （Entry 层 ExecuteReadWithResilienceAsync），零装箱与重试/熔断正交。原
-        // `!ResilienceConfigured` 门控使默认配置（MaxRetries=3 + 熔断阈值 5）下 typed
+        // （Entry 层 ExecuteReadWithResilienceAsync），零装箱与重试正交。原
+        // `!ResilienceConfigured` 门控使默认配置（MaxRetries=3）下 typed
         // 快路径整体失效，20K 键多付 640KB 装箱（实测 55% 分配）。
         // RequiresElapsedCheck 判据保留：其只对 MySQL 生效，而 typed 分支仅 SQLite/PG，
         // 恒不触发（防御形态，未来方言接入超时归一时即时生效）。
@@ -2211,7 +1973,9 @@ public sealed partial class DataSession<TProvider>
             BindDefaultFilterParameters(cmd, info.Features);
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
         }
-        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        var combined = new List<T>();
+        // K1（2026-12-15）：多批按数据库返回的实际主键去重——集合语义不随批宽变化。
+        var seen = new HashSet<object>();
         for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
         {
             int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -2223,8 +1987,7 @@ public sealed partial class DataSession<TProvider>
             cmd.Parameters.Add(TProvider.CreateParameter(
                 ArrayParameterName, BuildJsonKeyArrayTextTyped(keys, offset, count)));
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
-            combined.AddRange(chunk);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, ct).ConfigureAwait(false);
         }
         return combined;
     }
@@ -2289,7 +2052,8 @@ public sealed partial class DataSession<TProvider>
             BindDefaultFilterParameters(cmd, info.Features);
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, ct).ConfigureAwait(false);
         }
-        var combined = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+        var combined = new List<T>();
+        var seen = new HashSet<object>();
         for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
         {
             int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -2305,23 +2069,22 @@ public sealed partial class DataSession<TProvider>
                     $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
             cmd.Parameters.Add(idsParameter);
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, ct).ConfigureAwait(false);
-            combined.AddRange(chunk);
+            _ = await AppendRowsAsync<T>(info, cmd, combined, seen, lease, ct).ConfigureAwait(false);
         }
         return combined;
     }
 
-    /// <summary>只读多行查询的弹性编排（P-opt-2，2026-12-04：GetByKeyMany 对象/类型化两族共用）——
-    /// 成功路径零弹性：无事务且未配置弹性时 core 直调；首次失败后才物化执行器续跑剩余重试。
-    /// <para>编排语义与 <see cref="GetByKeyManyEntryAsync{T}"/> 原内联实现逐位一致（含
-    /// <see cref="DataSession{TProvider}.DirectFirstReadAllowed"/> 首发直路与 IsPassThrough 直通）；
-    /// 抽出的目的：让类型化（零装箱）路径与对象路径共用同一份弹性语义，而不必为保住
-    /// 弹性而整段回退对象重载（原 `!ResilienceConfigured` 门控，默认配置下 typed 快路径恒失效）。</para>
-    /// <para>core 必须可重放（只读、每次尝试重建命令/连接），与既有弹性执行器的幂等契约一致。</para></summary>
-    private async ValueTask<List<T>> ExecuteReadWithResilienceAsync<TState, T>(
-        Func<TState, CancellationToken, Task<List<T>>> core, TState state,
-        DbTransaction? activeTransaction, CancellationToken ct)
-        where T : class
+    /// <summary>读路径弹性编排单点（B05，2026-12-12 缺陷 S7）：GetByKey / GetAll /
+    /// GetByKeyMany（对象与类型化两族）/ 聚合标量四处同构的「无事务直调 → 首发直路 +
+    /// 瞬时失败续跑 → 执行器」收敛为本泛型执行体；core 为静态 lambda + 值元组状态，零闭包。
+    /// <para>编排语义与既有内联实现逐位一致（含 <see cref="DirectFirstReadAllowed"/> 首发直路、
+    /// <c>IsPassThrough</c> 直通与 <c>ExecuteAfterFirstFailureAsync</c> 续跑）。</para>
+    /// <para><paramref name="unwrapTimeout"/> 供聚合标量入口使用：直调路径不进执行器时超时
+    /// 由驱动包在自身异常里（D4/Q04），这里做与执行器出口相同的解包。</para>
+    /// <para>core 必须可重放（只读、每次尝试重建命令/连接），与弹性执行器的幂等契约一致。</para></summary>
+    private async ValueTask<TResult> ExecuteReadWithResilienceAsync<TState, TResult>(
+        Func<TState, CancellationToken, Task<TResult>> core, TState state,
+        DbTransaction? activeTransaction, CancellationToken ct, bool unwrapTimeout = false)
     {
         if (activeTransaction is not null || !ResilienceConfigured)
             return await core(state, ct).ConfigureAwait(false);
@@ -2336,8 +2099,12 @@ public sealed partial class DataSession<TProvider>
                 ResilienceExecutor executor = Resilience;
                 if (_options.MaxRetries > 0)
                     return await executor.ExecuteAfterFirstFailureAsync(core, state, ct).ConfigureAwait(false);
-                executor.RecordDirectFailure(ex);
                 throw;
+            }
+            catch (Exception ex) when (unwrapTimeout
+                && CommandTimeoutNormalizer.UnwrapDriverTimeout(ex) is { } unwrapped)
+            {
+                throw unwrapped;
             }
         }
         ResilienceExecutor fallback = Resilience;
@@ -2397,7 +2164,7 @@ public sealed partial class DataSession<TProvider>
             // PT-3（2026-12-03）：json_each / = ANY 两条单语句形态的文本走 (T, 方言, 过滤位)
             // 静态槽，命中路径零 QuoteIdentifier 与零拼接；IN 回退的语句成分在进入回退前构建，
             // 单语句形态不再为回退面白付一次成分构造。
-            Func<object, object?>? convertKey = info.Crud.ConvertDeleteKey;
+            Func<object, object?>? convertKey = info.Crud.Bindings.ConvertDeleteKey;
 
             // ① SQLite：json_each 单参数（键形态与引擎能力双门控，见 UseJsonEachReadForm）
             const int maxPerBatch = SqlLimits.KeySetBatchMaxRows;
@@ -2417,7 +2184,8 @@ public sealed partial class DataSession<TProvider>
                     List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
                     return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
                 }
-                var combinedJson = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+                var combinedJson = new List<T>();
+                var seenJson = new HashSet<object>();
                 for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
                 {
                     int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -2429,8 +2197,7 @@ public sealed partial class DataSession<TProvider>
                     cmd.Parameters.Add(TProvider.CreateParameter(
                         ArrayParameterName, BuildJsonKeyArrayText(keys, offset, count, convertKey, typeof(T).Name)));
                     BindDefaultFilterParameters(cmd, info.Features);
-                    List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, token).ConfigureAwait(false);
-                    combinedJson.AddRange(chunk);
+                    _ = await AppendRowsAsync<T>(info, cmd, combinedJson, seenJson, lease, token).ConfigureAwait(false);
                 }
                 return CommandTimeoutNormalizer.Complete(combinedJson, startTimestamp, _commandTimeoutSeconds);
             }
@@ -2467,7 +2234,8 @@ public sealed partial class DataSession<TProvider>
                     List<T> rows = await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
                     return CommandTimeoutNormalizer.Complete(rows, startTimestamp, _commandTimeoutSeconds);
                 }
-                var combinedPg = new List<T>(Math.Min(keys.Count, SqlLimits.MaxMaterializedCapacityHint));
+                var combinedPg = new List<T>();
+                var seenPg = new HashSet<object>();
                 for (int offset = 0; offset < keys.Count; offset += maxPerBatch)
                 {
                     int count = Math.Min(maxPerBatch, keys.Count - offset);
@@ -2484,8 +2252,7 @@ public sealed partial class DataSession<TProvider>
                             $"Provider '{TProvider.Name}' rejected the primary-key array for GetByKeyManyAsync.");
                     cmd.Parameters.Add(idsParameter);
                     BindDefaultFilterParameters(cmd, info.Features);
-                    List<T> chunk = await ReadManyRowsAsync<T>(info, cmd, count, lease, token).ConfigureAwait(false);
-                    combinedPg.AddRange(chunk);
+                    _ = await AppendRowsAsync<T>(info, cmd, combinedPg, seenPg, lease, token).ConfigureAwait(false);
                 }
                 return CommandTimeoutNormalizer.Complete(combinedPg, startTimestamp, _commandTimeoutSeconds);
             }
@@ -2503,7 +2270,13 @@ public sealed partial class DataSession<TProvider>
         }
     }
 
-    /// <summary>读取并物化为列表（复用 ResultListReader 的池化内核；容量启发取键数上界）。</summary>
+    /// <summary>P4（2026-12-15）：多键读的单批物化初始容量预算——稀疏结果不按全部输入键数
+    /// 预留背衬数组；配合 ResultListReader 的池化溢出策略，高命中时仍只分配一次精确容量。</summary>
+    private const int MultiKeyReadInitialCapacity = 16;
+
+    /// <summary>读取并物化为列表（复用 ResultListReader 的池化内核）。
+    /// P4（2026-12-15）：初始容量限制在统一预算内且空结果不分配背衬数组——结果容量随命中
+    /// 规模增长；高命中由池化溢出路径最终精确分配。</summary>
     private async ValueTask<List<T>> ReadManyRowsAsync<T>(
         EntityRuntimeInfo info, DbCommand cmd, int capacityHint, ReadCommandLease lease, CancellationToken token)
         where T : class
@@ -2512,15 +2285,70 @@ public sealed partial class DataSession<TProvider>
         List<T> rows;
         await using (DbDataReader reader = execution.Reader)
         {
+            int cap = Math.Clamp(capacityHint, 1, MultiKeyReadInitialCapacity);
             rows = await ResultListReader.ReadAllAsync(
-                reader, (Func<DbDataReader, T>)info.RowFactory,
-                Math.Min(Math.Max(1, capacityHint), SqlLimits.MaxMaterializedCapacityHint), token,
-                syncRead: PreferSynchronousRowRead).ConfigureAwait(false);
+                reader, (Func<DbDataReader, T>)info.RowFactory, cap, token,
+                syncRead: PreferSynchronousRowRead, lazyEmptyAllocation: true).ConfigureAwait(false);
         }
         execution.Completion.Complete(rows.Count);
         lease.MarkHealthy();
         return rows;
     }
+
+    /// <summary>P4/K1（2026-12-15）：多批场景的单一结果收集器——直接向同一个 List 追加本批
+    /// 物化行（不再为每批建子列表再 AddRange）；<paramref name="seen"/> 非空时按数据库返回的
+    /// 实际主键跨批去重（集合语义与批宽无关）。空结果不分配背衬数组。</summary>
+    private async ValueTask<int> AppendRowsAsync<T>(
+        EntityRuntimeInfo info, DbCommand cmd, List<T> target, HashSet<object>? seen,
+        ReadCommandLease lease, CancellationToken token)
+        where T : class
+    {
+        CommandReader execution = await ExecuteReaderWithPoisonAsync(cmd, CommandKind.Select, token).ConfigureAwait(false);
+        Func<DbDataReader, T> factory = (Func<DbDataReader, T>)info.RowFactory;
+        int pkOrdinal = seen is null ? -1 : ResolveManyReadPkOrdinal(info);
+        int added = 0;
+        await using (DbDataReader reader = execution.Reader)
+        {
+            while (await reader.ReadAsync(token).ConfigureAwait(false))
+            {
+                if (seen is not null)
+                {
+                    object pkKey = DBNull.Value;
+                    if (pkOrdinal >= 0 && !await reader.IsDBNullAsync(pkOrdinal, token).ConfigureAwait(false))
+                        pkKey = NormalizeDedupKey(reader.GetValue(pkOrdinal));
+                    if (!seen.Add(pkKey))
+                        continue;
+                }
+                target.Add(factory(reader));
+                added++;
+            }
+        }
+        execution.Completion.Complete(added);
+        lease.MarkHealthy();
+        return added;
+    }
+
+    private static int ResolveManyReadPkOrdinal(EntityRuntimeInfo info)
+    {
+        if (info.Plan is { PkOrdinal: >= 0 } plan)
+            return plan.PkOrdinal;
+        if (info.PkColumn is { } pkColumn)
+        {
+            for (int i = 0; i < info.ColumnNames.Count; i++)
+            {
+                if (string.Equals(info.ColumnNames[i], pkColumn, StringComparison.Ordinal))
+                    return i;
+            }
+        }
+        return -1;
+    }
+
+    private static object NormalizeDedupKey(object value)
+        => value switch
+        {
+            byte[] bytes => Convert.ToHexString(bytes),
+            _ => value,
+        };
 
     /// <summary>分批 IN 形态的多键读（MySQL 与能力不足回退）。每批一条命令、独立参数集合
     /// ——牺牲少量命令创建，换取 PG auto-prepare 参数对象缓存窗口在源头不存在（R-UNNESTB 教训）。</summary>
@@ -2546,7 +2374,8 @@ public sealed partial class DataSession<TProvider>
             return await ReadManyRowsAsync<T>(info, cmd, keys.Count, lease, token).ConfigureAwait(false);
         }
 
-        var results = new List<T>(keys.Count);
+        var results = new List<T>();
+        var seen = new HashSet<object>();
         for (int start = 0; start < keys.Count; start += batchSize)
         {
             int batchLen = Math.Min(batchSize, keys.Count - start);
@@ -2557,8 +2386,7 @@ public sealed partial class DataSession<TProvider>
             cmd.CommandTimeout = _commandTimeoutSeconds;
             BindInFormReadKeys(cmd, keys, start, batchLen, convertKey);
             BindDefaultFilterParameters(cmd, info.Features);
-            List<T> batch = await ReadManyRowsAsync<T>(info, cmd, batchLen, lease, token).ConfigureAwait(false);
-            results.AddRange(batch);
+            _ = await AppendRowsAsync<T>(info, cmd, results, seen, lease, token).ConfigureAwait(false);
         }
         return results;
     }
@@ -2629,7 +2457,7 @@ public sealed partial class DataSession<TProvider>
         EntityRuntimeInfo info, IReadOnlyList<object> keys, CancellationToken ct)
         where T : class
     {
-        if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.JsonEachDeleteSupported is false)
+        if (TProvider.Dialect != SqlDialect.Sqlite || SqlSlots<T>.ForceJsonEachInForm)
         {
             return false;
         }
@@ -2707,7 +2535,7 @@ public sealed partial class DataSession<TProvider>
             TProvider.SupportsReturningClause ? sqls.UpsertReturning : sqls.UpsertMySql,
             tenantGuarded, softDeleteGuarded);
 
-        // S5：无守卫形态接命令/参数复用槽（旧生成器无 BindUpsertValues 时返回 null）。
+        // S5：无守卫形态接命令/参数复用槽（B06 前的生成器无 BindUpsertValues 时返回 null）。
         if (!tenantGuarded
             && !softDeleteGuarded
             && TryAcquireUpsertCommand(
@@ -2722,10 +2550,10 @@ public sealed partial class DataSession<TProvider>
 
         await using DbCommand cmd = CreateCommand(upsertTransaction);
         cmd.CommandTimeout = _commandTimeoutSeconds;
-        plan.BindUpsert(cmd, entity);
-        if (plan.UpsertColumns.Count != cmd.Parameters.Count)
+        plan.Bindings.BindUpsert(cmd, entity);
+        if (plan.Columns.Upsert.Count != cmd.Parameters.Count)
             throw new InvalidOperationException(
-                $"Type '{typeof(T).Name}' generated {plan.UpsertColumns.Count} upsert columns but " +
+                $"Type '{typeof(T).Name}' generated {plan.Columns.Upsert.Count} upsert columns but " +
                 $"{cmd.Parameters.Count} parameters.");
         if (tenantGuarded)
             BindDefaultFilterParameters<T>(cmd);
@@ -2776,7 +2604,7 @@ public sealed partial class DataSession<TProvider>
         {
             bool hasRow = await ReadRowAsync(reader, ct).ConfigureAwait(false);
             execution.Completion.Complete(hasRow ? 1 : 0);
-            return (hasRow ? ((Func<DbDataReader, T>)plan.RowFactory)(reader) : entity, hasRow);
+            return (hasRow ? ((Func<DbDataReader, T>)plan.Bindings.RowFactory)(reader) : entity, hasRow);
         }
     }
 
@@ -2798,9 +2626,10 @@ public sealed partial class DataSession<TProvider>
 
         cmd.CommandText = UpsertGuardedSql<T>(sqls.UpsertMySql, tenantGuarded, softDeleteGuarded);
 
-        // 消费结果集但不回填：非默认键 UPSERT 的实体键已由入参确定，LAST_INSERT_ID 在
-        // 租户护栏假分支下是会话陈旧值。ExecuteScalar 与既有 SQL 后缀保持兼容。
-        _ = await ExecuteScalarWithPoisonAsync(cmd, CommandKind.Upsert, ct).ConfigureAwait(false);
+        // B04（2026-12-12）：生成器不再追加 "; SELECT LAST_INSERT_ID()" 后缀——非默认键
+        // UPSERT 的实体键由入参确定（2026-10-22 终审 P0-2：租户护栏假分支下 LAST_INSERT_ID
+        // 是会话陈旧值，不能回填）。语句为纯 DML，走 ExecuteNonQuery（每行少一个空结果集）。
+        _ = await ExecuteRowsWithPoisonAsync(cmd, CommandKind.Upsert, ct).ConfigureAwait(false);
         // F14：ODKU 无 WHERE 可判，恒计 1 行（守卫假分支的偏差登记于 CHANGELOG）。
         return (entity, true);
     }
@@ -2822,13 +2651,13 @@ public sealed partial class DataSession<TProvider>
         // G5（2026-10-13 五轮微项包）：刀1 同型静态缓存——Register 拒绝对已注册类型重复注册，
         // 类型级注册表条目单调不可变（ITM-758 live 读安全性论证同源），首次成功查找后按
         // (TProvider, T) 钉死，后续每操作零字典查找。未命中走既有快照路径（异常消息逐位保留），
-        // 旧生成器程序集缺方言键的抛出发生在缓存写入之前，失败不缓存。
+        // B06 前的生成器程序集缺方言键的抛出发生在缓存写入之前，失败不缓存。
         if (SqlSlots<T>.CommandSqls is { } cached)
             return cached;
         // r19/ITM-703：读调用方传入的同一注册表快照——不再直读 live 注册表
         // （热重载/Register 窗口内避免同一操作跨版本混用元数据）。
         // 评审 2026-09-02 收敛：legacy 无方言 SQL 已从生成物移除（运行时此前即拒绝消费，
-        // 见 ITM-684），方言 SQL 是唯一真源。旧生成器模型程序集缺方言键时明确拒绝——
+        // 见 ITM-684），方言 SQL 是唯一真源。B06 前的生成器模型程序集缺方言键时明确拒绝——
         // 其 legacy 标识符未经引用转义，回退即错误语句。
         if (!state._commandSqlsByDialect.TryGetValue(
                 typeof(T), out CommandSqlByDialect sqls))

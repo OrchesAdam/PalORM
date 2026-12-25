@@ -1,6 +1,6 @@
 namespace PalORM.SourceGen.Tests;
 
-/// <summary>PALORM065（外部映射声明诊断，crest.4）：.palorm-mapping.json 无法无歧义地合成为
+/// <summary>PALORM090（外部映射声明诊断，crest.4）：.palorm-mapping.json 无法无歧义地合成为
 /// TableModel 时必须 fail-closed（Error 级）。覆盖矩阵：
 /// F02 协议严格性（schemaVersion / 重复 key / 未知字段 / 非法语法 / 重复列名）、
 /// F01 静态工厂绑定（双射 + CLR 类型与可空性严格匹配 + 忽略大小写歧义）、
@@ -47,7 +47,7 @@ public sealed class ExternalMappingDiagnosticTests
             """);
 
         await AssertPalorm065(result);
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065"
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM090"
             && d.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains("unsupported schemaVersion 2", StringComparison.Ordinal))).IsTrue();
     }
 
@@ -412,7 +412,7 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"Name","column":"name"}]}]}
             """);
 
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065")).IsFalse();
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM090")).IsFalse();
         // 外部模型并入既有发射器：RowFactory 走对象初始化器（未声明工厂），Registry 注册
         string rowFactory = result.GeneratedSources
             .Single(pair => pair.Key.Contains("RowFactory_", StringComparison.Ordinal)).Value;
@@ -428,7 +428,7 @@ public sealed class ExternalMappingDiagnosticTests
             FactoryRowSource, "ExternalMappingFactoryValid",
             FactoryMapping("Rehydrate"));
 
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065")).IsFalse();
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM090")).IsFalse();
         string rowFactory = result.GeneratedSources
             .Single(pair => pair.Key.Contains("RowFactory_", StringComparison.Ordinal)).Value;
         await Assert.That(rowFactory).Contains("global::Models.FactoryRow.Rehydrate(");
@@ -457,7 +457,7 @@ public sealed class ExternalMappingDiagnosticTests
               "columns":[{"property":"Id","column":"id"},{"property":"TenantId","column":"tenant_id"}]}]}
             """);
 
-        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065")).IsFalse();
+        await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM090")).IsFalse();
         string registry = result.GeneratedSources["PalORM_Registry.g.cs"];
         await Assert.That(registry).Contains("EntityFeatures.Tenant");
     }
@@ -513,6 +513,6 @@ public sealed class ExternalMappingDiagnosticTests
             [new TestAdditionalText("a.palorm-mapping.json", mapping)]);
 
     private static async Task AssertPalorm065(GeneratorTestHost.GeneratorResult result)
-        => await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM065"
+        => await Assert.That(result.Diagnostics.Any(d => d.Id == "PALORM090"
             && d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)).IsTrue();
 }

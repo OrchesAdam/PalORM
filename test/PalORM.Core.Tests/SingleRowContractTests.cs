@@ -1,3 +1,4 @@
+#pragma warning disable PALORM065 // 本文件刻意测试二级唯一索引冲突的 SaveAsync 语义（SQLite 抛包装异常，见 C02 三方言差异）
 using Microsoft.Data.Sqlite;
 using PalORM.Sqlite;
 
@@ -90,7 +91,6 @@ internal sealed class SingleRowContractTests
             {
                 ConnectionString = keeper.ConnectionString,
                 MaxRetries = 0,
-                CircuitBreakerThreshold = 0,
             });
         }
         catch

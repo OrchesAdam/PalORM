@@ -4,13 +4,63 @@ using System.Data.Common;
 
 namespace PalORM;
 
+/// <summary>M1（2026-12-15）：列值转换种类——决定成员型查询的转换语义与 Max/Min 可用性。</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public enum ColumnValueConversionKind : byte
+{
+    /// <summary>枚举按字符串存储（StoreAs.AsString）——数据库排序为存储字符串顺序，Max/Min 拒绝。</summary>
+    EnumString = 1,
+    /// <summary>枚举按 int/long 存储（StoreAs.AsInt32/AsInt64）。</summary>
+    EnumNumeric = 2,
+    /// <summary>[Converter] 自定义双向转换。</summary>
+    CustomConverter = 3,
+}
+
+/// <summary>M1（2026-12-15）：单列的 CLR ↔ 存储值双向转换器（生成器按列模型发射）。
+/// <para>供成员型查询（Set / In / 游标 / Max / Min）复用与 CRUD 写路径同一份持久化映射——
+/// 普通同型列不注册，走直接传值零开销。</para></summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly struct ColumnValueConverter
+{
+    private readonly Func<object?, object?> _toProvider;
+    private readonly Func<object?, object?> _fromProvider;
+    private readonly Func<IReadOnlyList<object?>, Array>? _toProviderArray;
+
+    /// <summary>构造列值转换器（生成器发射）。</summary>
+    public ColumnValueConverter(
+        ColumnValueConversionKind kind,
+        Func<object?, object?> toProvider,
+        Func<object?, object?> fromProvider,
+        Func<IReadOnlyList<object?>, Array>? toProviderArray)
+    {
+        ArgumentNullException.ThrowIfNull(toProvider);
+        ArgumentNullException.ThrowIfNull(fromProvider);
+        Kind = kind;
+        _toProvider = toProvider;
+        _fromProvider = fromProvider;
+        _toProviderArray = toProviderArray;
+    }
+
+    /// <summary>转换种类。</summary>
+    public ColumnValueConversionKind Kind { get; }
+
+    /// <summary>CLR 值 → 数据库存储值（null 原样返回 null）。</summary>
+    public object? ToProvider(object? value) => value is null ? null : _toProvider(value);
+
+    /// <summary>数据库存储值 → CLR 值（调用方先处理 null/DBNull）。</summary>
+    public object? FromProvider(object? value) => value is null ? null : _fromProvider(value);
+
+    /// <summary>批量构造 Provider 侧类型化数组（PG 数组绑定用）；生成物恒发射。</summary>
+    public Array? ToProviderArray(IReadOnlyList<object?> values) => _toProviderArray?.Invoke(values);
+}
+
 /// <summary>Internal contract: not a public API. Shared between the source generator and the runtime; do not depend on it.
 /// <para>一个模型程序集在编译期生成的实体元数据片段。</para></summary>
 /// <remarks>片段仅包含显式构造的类型键和委托，不执行反射或程序集扫描。</remarks>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class RegistryFragment
 {
-    /// <summary>生成器与运行时的契约协议版本（P1-8/D9，2026-12-06）。0 = 旧生成器未赋值
+    /// <summary>生成器与运行时的契约协议版本（P1-8/D9，2026-12-06）。0 = B06 前的生成器未赋值
     /// （兼容路径，跳过校验）；非 0 且与运行时支持版本不符时 <see cref="PalORM_Runtime.Register"/>
     /// 抛带迁移指引的异常。生成物由 <c>PalORM.SourceGen</c> 在用户程序集编译，Core 与 SourceGen
     /// 是两个独立 NuGet 包——本字段是两者唯一的版本握手点。</summary>
@@ -18,6 +68,12 @@ public sealed class RegistryFragment
 
     /// <summary>类型 → 行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
     public required IReadOnlyDictionary<Type, object> RowFactories { get; init; }
+
+    /// <summary>A-03（7.9.0）：类型 → name-bound 行工厂委托（<c>Func&lt;DbDataReader, int[], T&gt;</c> 装箱）。
+    /// 可选键集：与 <see cref="RowFactories"/> 同键集（实体 + 投影）；旧生成器片段缺省为空，
+    /// 仅开启 <c>DbOptions.MapQueryColumnsByName</c> 时按需读取。</summary>
+    public IReadOnlyDictionary<Type, object> NameBoundRowFactories { get; init; }
+        = FrozenDictionary<Type, object>.Empty;
 
     /// <summary>类型 → 数据库表名。其键集是片段的实体全集，其余字典的键以此校验。</summary>
     public required IReadOnlyDictionary<Type, string> TableNames { get; init; }
@@ -79,6 +135,16 @@ public sealed class RegistryFragment
     /// <summary>类型 → (属性名→列名) 映射（用于 Include JOIN ON 子句翻译）。</summary>
     public required IReadOnlyDictionary<Type, IReadOnlyDictionary<string, string>> PropertyToColumn { get; init; }
 
+    /// <summary>M1（2026-12-15）：类型 → (列名 → CLR↔存储值转换器)。可选键集——仅含枚举/
+    /// 转换器等特殊列，普通同型列实体不发射条目（缺省 = 该实体无特殊列）。</summary>
+    public IReadOnlyDictionary<Type, IReadOnlyDictionary<string, ColumnValueConverter>> ColumnConverters { get; init; }
+        = FrozenDictionary<Type, IReadOnlyDictionary<string, ColumnValueConverter>>.Empty;
+
+    /// <summary>Q1（2026-12-15）：类型 → 可空列名清单（稳定键集分页拒绝可空排序列）。
+    /// 可选键集——无可空列实体缺省。</summary>
+    public IReadOnlyDictionary<Type, string[]> NullableColumns { get; init; }
+        = FrozenDictionary<Type, string[]>.Empty;
+
     /// <summary>类型 → CREATE TABLE DDL。<b>legacy 兼容载荷（评审 2026-09-02 第二批，ADR-J）</b>：
     /// 运行时从不执行——方言 DDL 走 <see cref="CreateTableSqlByDialect"/>（唯一真源），缺方言键时
     /// MigrateAsync 明确拒绝。保留可缺省仅为旧版本生成器模型程序集的注册兼容；当前生成器不再发射。</summary>
@@ -96,6 +162,11 @@ public sealed class RegistryFragment
     /// <summary>类型 → 设置自增主键委托（MySQL LAST_INSERT_ID 回填用）。键集允许为实体子集。</summary>
     public required IReadOnlyDictionary<Type, Action<object, long>> SetIdDelegates { get; init; }
 
+    /// <summary>M2（2026-12-15）：类型 → 自增主键 CLR 可表示上界（int.MaxValue/long.MaxValue）。
+    /// 可选键集——无自增键或旧生成器片段缺省（回填按 long.MaxValue 不拦截）。</summary>
+    public IReadOnlyDictionary<Type, long> MaxGeneratedIds { get; init; }
+        = FrozenDictionary<Type, long>.Empty;
+
     /// <summary>类型 → 聚合 CRUD 元数据。</summary>
     public required IReadOnlyDictionary<Type, CrudMetadata> CrudMetadatas { get; init; }
 
@@ -107,6 +178,15 @@ public sealed class RegistryFragment
     /// <c>QueryBuilder.Set</c> 查本表记录参数名→掩码）。可选键：无敏感列的片段可缺省。</summary>
     public IReadOnlyDictionary<Type, IReadOnlyDictionary<string, string>> SensitiveColumnMasks { get; init; }
         = FrozenDictionary<Type, IReadOnlyDictionary<string, string>>.Empty;
+
+    /// <summary>G04（2026-12-14）：类型 → 软删列名（[SoftDelete] 实体）。运行时据此构造
+    /// `deleted_at IS NULL` 与软删 UPDATE，不再硬编码列名。可选键：非软删实体缺省。</summary>
+    public IReadOnlyDictionary<Type, string> SoftDeleteColumns { get; init; }
+        = FrozenDictionary<Type, string>.Empty;
+
+    /// <summary>G04：类型 → 租户列名（[TenantAware] 实体）。可选键：非租户实体缺省。</summary>
+    public IReadOnlyDictionary<Type, string> TenantColumns { get; init; }
+        = FrozenDictionary<Type, string>.Empty;
 
     /// <summary>建表拓扑序（ADR-B 限制④）：实体类型数组，被 FK 引用的表排在引用表之前，
     /// 保证空库首迁时前向 FK 引用可建（MigrateAsync 按此序排建表 DDL）。
@@ -152,13 +232,16 @@ public sealed class EntityRuntimeInfo
     /// 无自增主键的实体为 null。</summary>
     public Action<object, long>? SetId { get; init; }
 
+    /// <summary>M2（2026-12-15）：自增主键 CLR 可表示上界（int.MaxValue / long.MaxValue）。</summary>
+    public long MaxGeneratedId { get; init; } = long.MaxValue;
+
     /// <summary>主键列名（注册期快照）——INSERT ... RETURNING 回填与批量删除免字典查找。</summary>
     public string? PkColumn { get; init; }
 
     /// <summary>并发令牌列名（注册期快照）——版本化单语句批量更新用；不可走该形态的实体为 null。</summary>
     public string? ConcurrencyColumn { get; init; }
 
-    /// <summary>版本值参数绑定委托（MySQL VALUES ROW 形态用）；旧生成器或不可用形态为 null。</summary>
+    /// <summary>版本值参数绑定委托（MySQL VALUES ROW 形态用）；B06 前的生成器或不可用形态为 null。</summary>
     public Action<DbParameter[], object, int>? BindVersionValue { get; init; }
 
     /// <summary>版本数组元素类型（PG UNNEST 形态用）；不可用形态为 null。</summary>
@@ -213,6 +296,10 @@ public static class PalORM_Runtime
     /// <summary>类型 → 行读取工厂委托（装箱为 object，调用方按实体类型还原泛型）。</summary>
     public static FrozenDictionary<Type, object> RowFactories => Volatile.Read(ref _state)._rowFactories;
 
+    /// <summary>A-03（7.9.0）：类型 → name-bound 行工厂委托（<c>Func&lt;DbDataReader, int[], T&gt;</c> 装箱）。</summary>
+    public static FrozenDictionary<Type, object> NameBoundRowFactories
+        => Volatile.Read(ref _state)._nameBoundRowFactories;
+
     /// <summary>类型 → 数据库表名。</summary>
     public static FrozenDictionary<Type, string> TableNames => Volatile.Read(ref _state)._tableNames;
 
@@ -238,6 +325,23 @@ public static class PalORM_Runtime
     /// <summary>类型 → (属性名→列名) 映射 (用于 Include JOIN ON 子句翻译)。</summary>
     public static FrozenDictionary<Type, FrozenDictionary<string, string>> PropertyToColumn => Volatile.Read(ref _state)._propertyToColumn;
 
+    /// <summary>M1（2026-12-15）：查列值转换器——无特殊列的实体（绝大多数）一次未命中即返回 false。</summary>
+    internal static bool TryGetColumnConverter(Type entityType, string columnName, out ColumnValueConverter converter)
+    {
+        if (Volatile.Read(ref _state)._columnConverters.TryGetValue(entityType, out var map)
+            && map.TryGetValue(columnName, out converter))
+        {
+            return true;
+        }
+        converter = default;
+        return false;
+    }
+
+    /// <summary>Q1（2026-12-15）：列是否可空（生成元数据登记；旧片段/未知列按不可空处理）。</summary>
+    internal static bool IsColumnNullable(Type entityType, string columnName)
+        => Volatile.Read(ref _state)._nullableColumns.TryGetValue(entityType, out FrozenSet<string>? set)
+            && set.Contains(columnName);
+
     /// <summary>类型 → 按数据库方言生成的 CREATE TABLE DDL。</summary>
     public static FrozenDictionary<Type, CreateTableSqlSet> CreateTableSqlByDialect
         => Volatile.Read(ref _state)._createTableSqlByDialect;
@@ -248,6 +352,10 @@ public static class PalORM_Runtime
 
     /// <summary>类型 → 设置自增主键委托（MySQL LAST_INSERT_ID 用，零反射）。</summary>
     public static FrozenDictionary<Type, Action<object, long>> SetIdDelegates => Volatile.Read(ref _state)._setIdDelegates;
+
+    /// <summary>M2（2026-12-15）：自增主键上界查询（缺省 long.MaxValue）。</summary>
+    internal static bool TryGetMaxGeneratedId(Type entityType, out long max)
+        => Volatile.Read(ref _state)._maxGeneratedIds.TryGetValue(entityType, out max);
 
     /// <summary>类型 → 聚合 CRUD 元数据——单次查找替代四次独立查找。</summary>
     public static FrozenDictionary<Type, CrudMetadata> CrudMetadatas => Volatile.Read(ref _state)._crudMetadatas;
@@ -265,12 +373,56 @@ public static class PalORM_Runtime
     public static IReadOnlyList<Type>? TableMigrationOrder
         => Volatile.Read(ref _state)._tableMigrationOrder;
 
+    /// <summary>G04（2026-12-14）：[SoftDelete] 实体的软删列名（生成期由模型发射）。
+    /// 未注册/非软删实体抛明确异常——运行时不再硬编码 "deleted_at"。</summary>
+    public static string SoftDeleteColumn(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._softDeleteColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : throw new InvalidOperationException(
+                $"Type '{entityType.FullName}' has no soft-delete column registered; "
+                + "the model assembly was generated before G04 or the entity is not [SoftDelete].");
+    }
+
+    /// <summary>G04：软删列名的 "deleted_at" 既有契约回退——注册表尚未含该类型时（旧片段、
+    /// 手工构造夹具）使用约定名，保持 B06 前行为。</summary>
+    public static string SoftDeleteColumnOrDefault(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._softDeleteColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : "deleted_at";
+    }
+
+    /// <summary>G04：[TenantAware] 实体的租户列名（生成期由模型发射）。</summary>
+    public static string TenantColumn(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._tenantColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : throw new InvalidOperationException(
+                $"Type '{entityType.FullName}' has no tenant column registered; "
+                + "the model assembly was generated before G04 or the entity is not [TenantAware].");
+    }
+
+    /// <summary>G04：租户列名的 "tenant_id" 既有契约回退（旧片段/手工夹具）。</summary>
+    public static string TenantColumnOrDefault(Type entityType)
+    {
+        ArgumentNullException.ThrowIfNull(entityType);
+        return Volatile.Read(ref _state)._tenantColumns.TryGetValue(entityType, out string? column)
+            ? column
+            : "tenant_id";
+    }
+
     /// <summary>当前运行时支持的生成器契约协议版本（P1-8/D9，2026-12-06）。内部契约的破坏性
     /// 变更（删除/改名/改类型/改构造签名/新增 required 成员）必须递增本值；生成器在
     /// <see cref="RegistryFragment.ApiVersion"/> 写入同一值，混用版本在模块初始化期即得到
     /// 可读异常而非 MissingMethodException / NRE。
-    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26）。</summary>
-    public const int ContractApiVersion = 2;
+    /// v2（7.2.0）：删除 <c>CrudMetadata.Sqls</c> 字段与 legacy 6 参构造（API-26）。
+    /// v3（7.7.0）：B06 移除 B06 前的生成器回退面（<c>CrudBindings</c> 八成员去可空、删兼容构造）。
+    /// v4（7.7.0）：G01——<c>CommandSqlSet</c> 的 UPSERT 两个成员改为 <c>UpsertSqlParts</c> 切段描述。</summary>
+    public const int ContractApiVersion = 4;
 
     /// <summary>原子验证并合并一个模型程序集生成的实体元数据片段。</summary>
     /// <exception cref="InvalidOperationException">同一实体类型已由另一个片段注册，或
@@ -279,7 +431,7 @@ public static class PalORM_Runtime
     {
         ArgumentNullException.ThrowIfNull(fragment);
 
-        // P1-8/D9：版本握手先于一切校验——0 是旧生成器（未赋值）走兼容路径；
+        // P1-8/D9：版本握手先于一切校验——0 是B06 前的生成器（未赋值）走兼容路径；
         // 非 0 且不等于当前协议版本时给出可操作的迁移指引（堆栈会指向用户模块初始化，
         // 若无本消息排查成本极高：旧生成物在新运行时上表现为 MissingMethodException/NRE）。
         if (fragment.ApiVersion != 0 && fragment.ApiVersion != ContractApiVersion)
@@ -315,6 +467,8 @@ public static class PalORM_Runtime
             ValidateRequiredKeys(entityTypes, fragment.PkColumns.Keys, nameof(fragment.PkColumns));
             ValidateRequiredKeys(entityTypes, fragment.ColumnNames.Keys, nameof(fragment.ColumnNames));
             ValidateRequiredKeys(entityTypes, fragment.PropertyToColumn.Keys, nameof(fragment.PropertyToColumn));
+            ValidateOptionalKeys(entityTypes, fragment.ColumnConverters.Keys, nameof(fragment.ColumnConverters));
+            ValidateOptionalKeys(entityTypes, fragment.NullableColumns.Keys, nameof(fragment.NullableColumns));
             // CreateTableSql（legacy 兼容载荷）校验放宽为可选键集：旧片段携带、新片段为空集均为合法
             // （ADR-J——运行时不执行该载荷，仅要求不含未知实体键）。
             ValidateOptionalKeys(entityTypes, fragment.CreateTableSql.Keys, nameof(fragment.CreateTableSql));
@@ -325,8 +479,13 @@ public static class PalORM_Runtime
             ValidateRequiredKeys(entityTypes, fragment.CrudMetadatas.Keys, nameof(fragment.CrudMetadatas));
             ValidateRequiredKeys(entityTypes, fragment.EntityFeatures.Keys, nameof(fragment.EntityFeatures));
             ValidateOptionalKeys(entityTypes, fragment.SetIdDelegates.Keys, nameof(fragment.SetIdDelegates));
+            ValidateOptionalKeys(entityTypes, fragment.MaxGeneratedIds.Keys, nameof(fragment.MaxGeneratedIds));
             ValidateOptionalKeys(entityTypes, fragment.SensitiveColumnMasks.Keys,
                 nameof(fragment.SensitiveColumnMasks));
+            ValidateOptionalKeys(entityTypes, fragment.SoftDeleteColumns.Keys,
+                nameof(fragment.SoftDeleteColumns));
+            ValidateOptionalKeys(entityTypes, fragment.TenantColumns.Keys,
+                nameof(fragment.TenantColumns));
 
             Type? duplicate = entityTypes
                 .Where(current._tableNames.ContainsKey)
@@ -338,6 +497,14 @@ public static class PalORM_Runtime
             var propertyMappings = new Dictionary<Type, FrozenDictionary<string, string>>(current._propertyToColumn);
             foreach (var pair in fragment.PropertyToColumn)
                 propertyMappings.Add(pair.Key, pair.Value.ToFrozenDictionary(StringComparer.Ordinal));
+
+            var columnConverters = new Dictionary<Type, FrozenDictionary<string, ColumnValueConverter>>(current._columnConverters);
+            foreach (var pair in fragment.ColumnConverters)
+                columnConverters.Add(pair.Key, pair.Value.ToFrozenDictionary(StringComparer.Ordinal));
+
+            var nullableColumns = new Dictionary<Type, FrozenSet<string>>(current._nullableColumns);
+            foreach (var pair in fragment.NullableColumns)
+                nullableColumns.Add(pair.Key, pair.Value.ToFrozenSet(StringComparer.Ordinal));
 
             var columnNames = new Dictionary<Type, IReadOnlyList<string>>(current._columnNames);
             foreach (var pair in fragment.ColumnNames)
@@ -371,6 +538,7 @@ public static class PalORM_Runtime
             var next = new RuntimeRegistryState
             {
                 _rowFactories = Merge(current._rowFactories, fragment.RowFactories),
+                _nameBoundRowFactories = Merge(current._nameBoundRowFactories, fragment.NameBoundRowFactories),
                 _tableNames = Merge(current._tableNames, fragment.TableNames),
                 _commandSqlsByDialect = Merge(
                     current._commandSqlsByDialect, fragment.CommandSqlsByDialect),
@@ -388,13 +556,18 @@ public static class PalORM_Runtime
                     current._fillVersionArrays, fragment.FillVersionArrays),
                 _columnNames = columnNames.ToFrozenDictionary(),
                 _propertyToColumn = propertyMappings.ToFrozenDictionary(),
+                _columnConverters = columnConverters.ToFrozenDictionary(),
+                _nullableColumns = nullableColumns.ToFrozenDictionary(),
                 _createTableSqlByDialect = Merge(
                     current._createTableSqlByDialect, fragment.CreateTableSqlByDialect),
                 _createIndexSqlByDialect = createIndexSql.ToFrozenDictionary(),
                 _setIdDelegates = Merge(current._setIdDelegates, fragment.SetIdDelegates),
+                _maxGeneratedIds = Merge(current._maxGeneratedIds, fragment.MaxGeneratedIds),
                 _crudMetadatas = crudMetadatas.ToFrozenDictionary(),
                 _entityFeatures = Merge(current._entityFeatures, fragment.EntityFeatures),
                 _sensitiveColumnMasks = sensitiveMasks.ToFrozenDictionary(),
+                _softDeleteColumns = Merge(current._softDeleteColumns, fragment.SoftDeleteColumns),
+                _tenantColumns = Merge(current._tenantColumns, fragment.TenantColumns),
                 _tableMigrationOrder = MergeMigrationOrder(
                     current._tableMigrationOrder, fragment.TableMigrationOrder)
             };
@@ -421,6 +594,7 @@ public static class PalORM_Runtime
                         : null,
                     BindDelete = next._bindDelete.GetValueOrDefault(pair.Key),
                     SetId = next._setIdDelegates.GetValueOrDefault(pair.Key),
+                    MaxGeneratedId = next._maxGeneratedIds.GetValueOrDefault(pair.Key, long.MaxValue),
                     PkColumn = pkColumn,
                     ConcurrencyColumn = next._concurrencyColumns.GetValueOrDefault(pair.Key),
                     BindVersionValue = next._bindVersionValues.GetValueOrDefault(pair.Key),
@@ -452,7 +626,7 @@ public static class PalORM_Runtime
     }
 
     /// <summary>建表拓扑序合并：按片段注册序拼接（每片段内部已生成期拓扑排序）。
-    /// 任一片段携带即产生序列；全部缺省（旧生成器）保持 null。</summary>
+    /// 任一片段携带即产生序列；全部缺省（B06 前的生成器）保持 null。</summary>
     private static Type[]? MergeMigrationOrder(Type[]? current, IReadOnlyList<Type>? fragment)
     {
         if (fragment is null) return current;
@@ -505,6 +679,7 @@ public static class PalORM_Runtime
 
         // 字段名加 _ 前缀：避免与外部类 PalORM_Runtime 的同名 public 属性构成 Sonar S3218 遮蔽。
         internal FrozenDictionary<Type, object> _rowFactories { get; init; } = FrozenDictionary<Type, object>.Empty;
+        internal FrozenDictionary<Type, object> _nameBoundRowFactories { get; init; } = FrozenDictionary<Type, object>.Empty;
         internal FrozenDictionary<Type, string> _tableNames { get; init; } = FrozenDictionary<Type, string>.Empty;
         internal FrozenDictionary<Type, CommandSqlByDialect> _commandSqlsByDialect { get; init; } = FrozenDictionary<Type, CommandSqlByDialect>.Empty;
         internal FrozenDictionary<Type, Action<DbCommand, object, int>> _bindInsert { get; init; } = FrozenDictionary<Type, Action<DbCommand, object, int>>.Empty;
@@ -522,13 +697,20 @@ public static class PalORM_Runtime
             = FrozenDictionary<Type, Action<IReadOnlyList<object>, int, int, Array>>.Empty;
         internal FrozenDictionary<Type, IReadOnlyList<string>> _columnNames { get; init; } = FrozenDictionary<Type, IReadOnlyList<string>>.Empty;
         internal FrozenDictionary<Type, FrozenDictionary<string, string>> _propertyToColumn { get; init; } = FrozenDictionary<Type, FrozenDictionary<string, string>>.Empty;
+        internal FrozenDictionary<Type, FrozenDictionary<string, ColumnValueConverter>> _columnConverters { get; init; }
+            = FrozenDictionary<Type, FrozenDictionary<string, ColumnValueConverter>>.Empty;
+        internal FrozenDictionary<Type, FrozenSet<string>> _nullableColumns { get; init; }
+            = FrozenDictionary<Type, FrozenSet<string>>.Empty;
         internal FrozenDictionary<Type, CreateTableSqlSet> _createTableSqlByDialect { get; init; } = FrozenDictionary<Type, CreateTableSqlSet>.Empty;
         internal FrozenDictionary<Type, CreateIndexSqlSet> _createIndexSqlByDialect { get; init; } = FrozenDictionary<Type, CreateIndexSqlSet>.Empty;
         internal FrozenDictionary<Type, Action<object, long>> _setIdDelegates { get; init; } = FrozenDictionary<Type, Action<object, long>>.Empty;
+        internal FrozenDictionary<Type, long> _maxGeneratedIds { get; init; } = FrozenDictionary<Type, long>.Empty;
         internal FrozenDictionary<Type, CrudMetadata> _crudMetadatas { get; init; } = FrozenDictionary<Type, CrudMetadata>.Empty;
         internal FrozenDictionary<Type, EntityFeatures> _entityFeatures { get; init; } = FrozenDictionary<Type, EntityFeatures>.Empty;
         internal FrozenDictionary<Type, IReadOnlyDictionary<string, string>> _sensitiveColumnMasks { get; init; }
             = FrozenDictionary<Type, IReadOnlyDictionary<string, string>>.Empty;
+        internal FrozenDictionary<Type, string> _softDeleteColumns { get; init; } = FrozenDictionary<Type, string>.Empty;
+        internal FrozenDictionary<Type, string> _tenantColumns { get; init; } = FrozenDictionary<Type, string>.Empty;
         // P1-2：合并视图由 Register 在源字典定型后填充——init-only 属性无法支持
         // "构建自同批合并结果"的两步形态（private set 对外围类不可见），故用 internal 字段。
         internal FrozenDictionary<Type, EntityRuntimeInfo> _entityInfo

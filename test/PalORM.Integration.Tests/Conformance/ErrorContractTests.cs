@@ -6,10 +6,8 @@ using PalORM.Testing;
 namespace PalORM.Integration.Tests.Conformance;
 
 /// <summary>B 层错误契约（方案 §5.3，E1 到 E9）。
-/// <para>E1/E2/E3/E5/E6/E8 在 SQLite 上验证；E4（超时）、E7（列长度截断）、E9（PG 非 Utc）
-/// 需要真库方言的强制行为，单独成因分组的测试。</para>
-/// <para>E3 的熔断器是 <c>internal</c>，只能经公开行为观察：制造一次最终失败后，
-/// 下一次调用必须直接抛 <c>CircuitBreakerOpenException</c>。</para></summary>
+/// <para>E1/E2/E5/E6/E8 在 SQLite 上验证；E4（超时）、E7（列长度截断）、E9（PG 非 Utc）
+/// 需要真库方言的强制行为，单独成因分组的测试。</para></summary>
 public sealed class ErrorContractTests
 {
     private static async ValueTask<(SharedSqliteDb Shared, DataSession<SqliteProvider> Db)> OpenAsync(
@@ -183,7 +181,7 @@ public sealed class ErrorContractTests
     /// 空列表（查询被中断的"部分结果"）而静默成功。</summary>
     [Test]
     [Property("Category", "ExternalDatabase")]
-    [NotInParallel("CfTimeoutProbe")]
+    [NotInParallel(new[] { "CfTimeoutProbe", "ExtBulkTable" })]
     public async Task E4_MySql_QueryPipelineTimeout_ThrowsTimeoutException()
     {
         await using DataSession<MySqlProvider> db = await TestDb.MySqlAsync();

@@ -1,5 +1,5 @@
 // doc-consistency-check.cs（自 .ai/scripts/doc-consistency-check.sh 迁移，脚本全面 C# 化轮）
-// PalORM 文档一致性机械校验 D4/D10-D20。所有 checks 独立运行，单一事实来源原则。
+// PalORM 文档一致性机械校验 D4/D10-D21。所有 checks 独立运行，单一事实来源原则。
 // （2026-10-18 两轮审计后的有效编号：D4 过期计数、D10 [Test] 计数、D11 版本三方、
 //  D12 文档 API 存在性、D13 G 级级别对账、D14 T 级严重度对账；D1/D2/D5/D6/D7/D9 已删除，
 //  D3/D8 字样检查随 D13 取代。2026-10-26 README 精炼轮新增 D15 站内锚点可达、D16 性能倍数对账；
@@ -22,6 +22,14 @@ void Fail(string msg) { Console.WriteLine($"{RED}FAIL {msg}{NC}"); failed++; }
 void Pass(string msg) { Console.WriteLine($"{GREEN}PASS {msg}{NC}"); passed++; }
 void Skip(string msg) { Console.WriteLine($"{YELLOW}SKIP {msg}{NC}"); skipped++; }
 
+if (args.Length > 0 && args[0] == "--d16c-only")
+{
+    RunD16c();
+    Console.WriteLine();
+    Console.WriteLine($"通过: {passed}  失败: {failed}  跳过: {skipped}");
+    return failed > 0 ? 1 : 0;
+}
+
 // ── D 组重构（2026-10-18 质量审计）──
 // 原 D1/D2/D5/D6/D7/D9 六项在 v5.x 文档重构后已无对照对象：每次运行都走"跳过并 PASS"分支，
 // 却计入通过数——六项死检查长期冒充有效防线。原 D3/D8 只检查文档里有指定字样（"已整改"/
@@ -32,8 +40,8 @@ var staleRegex = new Regex(@"Core (71/71|89/89|92/92|94/94|96/96|104/104)|tests-
 var staleFound = false;
 foreach (var (doc, di) in new[] { ("docs", 0), ("README.md", 1) })
 {
-    var files = di == 0 && Directory.Exists("docs")
-        ? Directory.EnumerateFiles("docs", "*.md", SearchOption.AllDirectories)
+    var files = di == 0
+        ? TrackedFiles("docs").Where(static f => f.EndsWith(".md", StringComparison.Ordinal))
         : (File.Exists("README.md") ? ["README.md"] : Enumerable.Empty<string>());
     foreach (var f in files)
     {
@@ -155,12 +163,7 @@ else if (pkgVersion == toolVersion && pkgVersion == otelVersion) Pass($"D11 生�
 else Fail($"D11 版本不一致：工具 {toolVersion} · OTel {otelVersion} · 包 {pkgVersion}（同步 GeneratedCodeMetadata.cs 与 PalORMMetrics.cs）");
 
 // ── D12: 文档表格声明的调用式 API 必须存在于源码 ──
-List<string> srcFiles = [];
-if (Directory.Exists("src"))
-{
-    srcFiles = [.. Directory.EnumerateFiles("src", "*.cs", SearchOption.AllDirectories)
-        .Where(f => !f.Replace('\\', '/').Contains("obj/") && !f.Replace('\\', '/').Contains("bin/"))];
-}
+List<string> srcFiles = [.. TrackedFiles("src").Where(static f => f.EndsWith(".cs", StringComparison.Ordinal))];
 var srcContent = new Lazy<string>(() => string.Join("\n", srcFiles.Select(File.ReadAllText)));
 var declaredApis = new SortedSet<string>(StringComparer.Ordinal);
 foreach (var line in File.ReadLines("docs/API参考.md"))
@@ -485,15 +488,45 @@ else
 // ── D16b: README 胜场数与 crossbench 批次实测对账（2026-11-09 新增）──
 // 动因：README.en 的「胜场 51/87」与中文「22/87」同批 87 格必有一错（实测 22），
 // 且 RepoDb/Dapper/FreeSql/linq2db/SqlSugar 各行与离群值整体漂移——手写数字无机械校验。
-// 判据：取 bench/crossbench/results/ 下最新批次 JSON，按 (方言, 操作, 档) 聚合两遍反序平均，
-// 每格取 MedianNs 最低者为胜者，统计各组胜场，与两份 README 的「胜场 /87」行逐组对账。
+// 判据：取 bench/crossbench/results/ 下最新已纳管批次 JSON（git ls-files；未跟踪的本地跑测
+// 不参与 README 对账，避免本地污染批或临时批改变提交门禁），按 (方言, 操作, 档) 聚合两遍
+// 反序平均，每格取 MedianNs 最低者为胜者，统计各组胜场，与两份 README 的「胜场 /87」行逐组对账。
 // 未跑横评（无批次文件）时跳过，不判红。
 var crossbenchDir = "bench/crossbench/results";
 var winBad = new List<string>();
 var winChecked = 0;
-var latestBatch = Directory.Exists(crossbenchDir)
-    ? Directory.GetFiles(crossbenchDir, "crossbench-*.json").OrderByDescending(f => f, StringComparer.Ordinal).FirstOrDefault()
-    : null;
+string? latestBatch = null;
+if (Directory.Exists(crossbenchDir))
+{
+    var gitPsi = new System.Diagnostics.ProcessStartInfo("git")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+    };
+    gitPsi.ArgumentList.Add("ls-files");
+    gitPsi.ArgumentList.Add("--");
+    gitPsi.ArgumentList.Add($"{crossbenchDir}/crossbench-*.json");
+    using var gitProc = System.Diagnostics.Process.Start(gitPsi);
+    if (gitProc is not null)
+    {
+        Task<string> gitErrDrain = gitProc.StandardError.ReadToEndAsync();
+        string gitOut = gitProc.StandardOutput.ReadToEnd();
+        _ = gitErrDrain.GetAwaiter().GetResult();
+        gitProc.WaitForExit();
+        if (gitProc.ExitCode == 0)
+        {
+            latestBatch = gitOut.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(f => f.Replace('/', Path.DirectorySeparatorChar))
+                .Where(File.Exists)
+                .OrderByDescending(f => f, StringComparer.Ordinal)
+                .FirstOrDefault();
+        }
+    }
+    latestBatch ??= Directory.GetFiles(crossbenchDir, "crossbench-*.json")
+        .OrderByDescending(f => f, StringComparer.Ordinal)
+        .FirstOrDefault();
+}
 if (latestBatch is null)
 {
     Console.WriteLine($"  D16b 跳过：未找到 {crossbenchDir}/crossbench-*.json");
@@ -597,115 +630,176 @@ else
         Fail($"D16b README 胜场与实测不一致（{string.Join("；", winBad.Take(8))}）");
 }
 
-// ── D16c: README 调用形态表与 PerfHub 完整批对账（2026-11-23 新增）──
-// 动因：该表两次漂移——72ba7b7 把 per-op 列混用横评批（横评无 GetByKeySession/Pooled* 等形态项），
-// 内存列整列抄成时延值（SQLite BulkInsert 写 2623KB，实测分配 1758KB，2623.2 正是其 µs 时延）。
-// 该表此前无任何门禁：D16 只比 \color 倍数，D16b 只比胜场行。
-// 判据：取 results 下条目数 > 400 的最新完整批，组 PalORM / Rows 2000；README 段内 6 行逐列首个
-// 「时延 / 内存」对与实测相对误差 ≤ 10%（容差覆盖单位换算与一位小数舍入，可抓本次三类错：单位错
-// 49%、混批 19%~65%）。
-var shapeBad = new List<string>();
-var shapeChecked = 0;
-const string shapeMarker = "### 调用形态对照";
-var perfhubDir = "bench/perfhub/results";
-// 取最近 3 个完整批而非最新一批（2026-12-09）：单批的 MySQL/PG 往返与池化分配摆动可达
-// +186%（PooledInsert 内存 14.5/17.9/41.4KB），README 跟着最新批走就变成「每跑一批改一次 README」。
-// 3 批中位与结果库门禁的窗口口径同源，读数稳定且仍反映当前状态。
-var shapeBatches = new List<string>();
-if (Directory.Exists(perfhubDir))
+RunD16c();
+
+void RunD16c()
 {
-    foreach (string f in Directory.GetFiles(perfhubDir, "history-*.json").OrderByDescending(f => f, StringComparer.Ordinal))
+    // ── D16c: README 调用形态表与 PerfHub 完整批对账（2026-11-23 新增）──
+    // 动因：该表两次漂移——72ba7b7 把 per-op 列混用横评批（横评无 GetByKeySession/Pooled* 等形态项），
+    // 内存列整列抄成时延值（SQLite BulkInsert 写 2623KB，实测分配 1758KB，2623.2 正是其 µs 时延）。
+    // 该表此前无任何门禁：D16 只比 \color 倍数，D16b 只比胜场行。
+    // 判据：取 results 下条目数 > 400 的最新完整批，组 PalORM / Rows 2000；README 段内 6 行逐列首个
+    // 「时延 / 内存」对与实测相对误差 ≤ 10%（容差覆盖单位换算与一位小数舍入，可抓本次三类错：单位错
+    // 49%、混批 19%~65%）。
+    var shapeBad = new List<string>();
+    var shapeChecked = 0;
+    const string shapeMarker = "### 调用形态对照";
+    var perfhubDir = "bench/perfhub/results";
+    // 取最近 3 个完整批而非最新一批（2026-12-09）：单批的 MySQL/PG 往返与池化分配摆动可达
+    // +186%（PooledInsert 内存 14.5/17.9/41.4KB），README 跟着最新批走就变成「每跑一批改一次 README」。
+    // 3 批中位与结果库门禁的窗口口径同源，读数稳定且仍反映当前状态。
+    var shapeBatches = new List<string>();
+    int trackedShapeFileCount = 0;
+    if (Directory.Exists(perfhubDir))
     {
-        using JsonDocument probe = JsonDocument.Parse(File.ReadAllText(f));
-        if (probe.RootElement.TryGetProperty("Measurements", out JsonElement ms) && ms.GetArrayLength() > 400)
+        // G04：只读取已纳管历史批次；每批必须先满足三方言 × 9 操作 × 两指标的完整矩阵，
+        // 不能仅按条目数阈值挑选，也不能让未跟踪本地文件改变门禁结果。
+        string[] trackedShapeFiles = [.. TrackedFiles(perfhubDir)
+            .Where(static f => f.StartsWith("bench/perfhub/results/history-", StringComparison.Ordinal)
+                && f.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(static f => f, StringComparer.Ordinal)];
+        trackedShapeFileCount = trackedShapeFiles.Length;
+        foreach (string f in trackedShapeFiles)
         {
-            shapeBatches.Add(f);
-            if (shapeBatches.Count >= 3) break;
+            if (IsCompleteShapeBatch(f))
+            {
+                shapeBatches.Add(f);
+                if (shapeBatches.Count >= 3) break;
+            }
         }
+    }
+    var readmeText = File.ReadAllText("README.md");
+    int shapeStart = readmeText.IndexOf(shapeMarker, StringComparison.Ordinal);
+    if (shapeBatches.Count == 0 && trackedShapeFileCount > 0)
+        Fail($"D16c 已纳管 PerfHub 历史批中没有完整矩阵（{trackedShapeFileCount} 个文件；要求三方言 × 9 操作 × 时延/内存且无重复键）");
+    else if (shapeBatches.Count == 0)
+        Console.WriteLine($"  D16c 跳过：{perfhubDir} 下无完整批");
+    else if (shapeStart < 0)
+        Console.WriteLine("  D16c 跳过：README 未找到调用形态段落");
+    else
+    {
+        int shapeEnd = readmeText.IndexOf("\n### ", shapeStart + shapeMarker.Length, StringComparison.Ordinal);
+        string shapeSection = shapeEnd > 0 ? readmeText[shapeStart..shapeEnd] : readmeText[shapeStart..];
+        var shapeSamples = new Dictionary<string, List<(double Us, double Kb)>>(StringComparer.Ordinal);
+        foreach (string batchFile in shapeBatches)
+        {
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(batchFile));
+            foreach (JsonElement e in doc.RootElement.GetProperty("Measurements").EnumerateArray())
+            {
+                if (e.GetProperty("Implementation").GetString() != "PalORM") continue;
+                if (e.GetProperty("Rows").GetInt32() != 2000) continue;
+                string op = e.GetProperty("Operation").GetString() ?? "";
+                if (op is not ("GetByKey" or "GetByKeySession" or "PooledGetByKey" or "Insert" or "PooledInsert"
+                    or "Update" or "PooledUpdate" or "BulkInsert" or "PooledBulkInsert")) continue;
+                // 读表三列按「每键」折算：单会话 32 键循环与池化租还都是 32 次操作的总量。
+                double div = op.Contains("Session") || op == "PooledGetByKey" ? 32d : 1d;
+                string sampleKey = (e.GetProperty("Dialect").GetString() ?? "") + "|" + op;
+                if (!shapeSamples.TryGetValue(sampleKey, out List<(double Us, double Kb)>? list))
+                {
+                    list = [];
+                    shapeSamples[sampleKey] = list;
+                }
+
+                list.Add((e.GetProperty("MedianNs").GetDouble() / 1000d / div,
+                    e.GetProperty("AllocatedBytesPerOp").GetDouble() / 1024d / div));
+            }
+        }
+
+        var shapeActual = new Dictionary<string, (double Us, double Kb)>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, List<(double Us, double Kb)>> entry in shapeSamples)
+        {
+            double[] us = [.. entry.Value.Select(x => x.Us).Order()];
+            double[] kb = [.. entry.Value.Select(x => x.Kb).Order()];
+            shapeActual[entry.Key] = (us[us.Length / 2], kb[kb.Length / 2]);
+        }
+
+        string[] readOps = ["GetByKey", "GetByKeySession", "PooledGetByKey"];
+        string[] writeOps = ["Insert", "PooledInsert", "Update", "PooledUpdate", "BulkInsert", "PooledBulkInsert"];
+        var rowRegex = new Regex(@"^\|\s*(SQLite|MySQL|PostgreSQL)\s*\|(.+)$", RegexOptions.Multiline);
+        var cellRegex = new Regex(@"(\d+(?:\.\d+)?)\s*(µs|ms)\s*/\s*(\d+(?:\.\d+)?)\s*(KB|MB)");
+        foreach (Match row in rowRegex.Matches(shapeSection))
+        {
+            string dialect = row.Groups[1].Value;
+            MatchCollection cells = cellRegex.Matches(row.Groups[2].Value);
+            string[]? ops = cells.Count == 3 ? readOps : cells.Count == 6 ? writeOps : null;
+            if (ops is null)
+            {
+                shapeBad.Add($"{dialect} 行列数 {cells.Count} 无法映射（应为 3 或 6）");
+                continue;
+            }
+            for (int i = 0; i < cells.Count; i++)
+            {
+                if (!shapeActual.TryGetValue(dialect + "|" + ops[i], out var exp))
+                {
+                    shapeBad.Add($"{dialect} {ops[i]} 缺少完整批实测数据");
+                    continue;
+                }
+                double gotUs = double.Parse(cells[i].Groups[1].Value, CultureInfo.InvariantCulture)
+                    * (cells[i].Groups[2].Value == "ms" ? 1000d : 1d);
+                double gotKb = double.Parse(cells[i].Groups[3].Value, CultureInfo.InvariantCulture)
+                    * (cells[i].Groups[4].Value == "MB" ? 1024d : 1d);
+                shapeChecked += 2;
+                // 容差分档（2026-12-09）：时延 25%、内存 200%。原实现两面都 10%，但三批实测的批间
+                // 摆动远超它——MySQL GetByKey 时延 193/233/301µs（+56%）、PooledInsert 内存
+                // 14.5/17.9/41.4KB（+186%）。10% 的结果是每跑一批完整批都红，把「改 README 迁就门禁」
+                // 变成固定动作，属奖励黑客形态。分档后仍能抓本门禁立项时的两类错：时延单位错
+                // （µs↔ms 1000 倍）与内存数量级错（KB↔MB 1024 倍）；放掉的是 10~25% 的混批。
+                if (Math.Abs(gotUs - exp.Us) / exp.Us > 0.25)
+                    shapeBad.Add($"{dialect} {ops[i]} 时延 {gotUs:0.###}µs ≠ 实测 {exp.Us:0.###}µs");
+                if (Math.Abs(gotKb - exp.Kb) / exp.Kb > 2.0)
+                    shapeBad.Add($"{dialect} {ops[i]} 内存 {gotKb:0.###}KB ≠ 实测 {exp.Kb:0.###}KB");
+            }
+        }
+        if (shapeBad.Count == 0 && shapeChecked != 54)
+            Fail($"D16c 调用形态段核对数 {shapeChecked}，期望 54（三方言 × 9 操作 × 时延/内存）——缺键或表格形态不完整");
+        else if (shapeBad.Count == 0)
+            Pass($"D16c README 调用形态表与 PerfHub 完整批一致（{shapeChecked} 个数值，{shapeBatches.Count} 批中位：{string.Join(" / ", shapeBatches.Select(Path.GetFileName))}）");
+        else
+            Fail($"D16c README 调用形态表与 PerfHub 实测不一致（{string.Join("；", shapeBad.Take(6))}）——按最近 {shapeBatches.Count} 批中位复算");
     }
 }
-var readmeText = File.ReadAllText("README.md");
-int shapeStart = readmeText.IndexOf(shapeMarker, StringComparison.Ordinal);
-if (shapeBatches.Count == 0)
-    Console.WriteLine($"  D16c 跳过：{perfhubDir} 下无条目数 > 400 的完整批");
-else if (shapeStart < 0)
-    Console.WriteLine("  D16c 跳过：README 未找到调用形态段落");
-else
+
+static bool IsCompleteShapeBatch(string file)
 {
-    int shapeEnd = readmeText.IndexOf("\n### ", shapeStart + shapeMarker.Length, StringComparison.Ordinal);
-    string shapeSection = shapeEnd > 0 ? readmeText[shapeStart..shapeEnd] : readmeText[shapeStart..];
-    var shapeSamples = new Dictionary<string, List<(double Us, double Kb)>>(StringComparer.Ordinal);
-    foreach (string batchFile in shapeBatches)
+    try
     {
-        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(batchFile));
-        foreach (JsonElement e in doc.RootElement.GetProperty("Measurements").EnumerateArray())
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(file));
+        if (!doc.RootElement.TryGetProperty("Measurements", out JsonElement measurements)
+            || measurements.ValueKind != JsonValueKind.Array)
+            return false;
+        string[] dialects = ["SQLite", "MySQL", "PostgreSQL"];
+        string[] operations =
+        [
+            "GetByKey", "GetByKeySession", "PooledGetByKey", "Insert", "PooledInsert",
+            "Update", "PooledUpdate", "BulkInsert", "PooledBulkInsert"
+        ];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonElement e in measurements.EnumerateArray())
         {
-            if (e.GetProperty("Implementation").GetString() != "PalORM") continue;
-            if (e.GetProperty("Rows").GetInt32() != 2000) continue;
-            string op = e.GetProperty("Operation").GetString() ?? "";
-            if (op is not ("GetByKey" or "GetByKeySession" or "PooledGetByKey" or "Insert" or "PooledInsert"
-                or "Update" or "PooledUpdate" or "BulkInsert" or "PooledBulkInsert")) continue;
-            // 读表三列按「每键」折算：单会话 32 键循环与池化租还都是 32 次操作的总量。
-            double div = op.Contains("Session") || op == "PooledGetByKey" ? 32d : 1d;
-            string sampleKey = (e.GetProperty("Dialect").GetString() ?? "") + "|" + op;
-            if (!shapeSamples.TryGetValue(sampleKey, out List<(double Us, double Kb)>? list))
-            {
-                list = [];
-                shapeSamples[sampleKey] = list;
-            }
-
-            list.Add((e.GetProperty("MedianNs").GetDouble() / 1000d / div,
-                e.GetProperty("AllocatedBytesPerOp").GetDouble() / 1024d / div));
+            if (!e.TryGetProperty("Implementation", out JsonElement impl)
+                || impl.GetString() != "PalORM"
+                || !e.TryGetProperty("Rows", out JsonElement rows)
+                || rows.GetInt32() != 2000)
+                continue;
+            string op = e.TryGetProperty("Operation", out JsonElement opElement) ? opElement.GetString() ?? "" : "";
+            string dialect = e.TryGetProperty("Dialect", out JsonElement dialectElement) ? dialectElement.GetString() ?? "" : "";
+            if (!dialects.Contains(dialect, StringComparer.Ordinal) || !operations.Contains(op, StringComparer.Ordinal))
+                continue;
+            if (!e.TryGetProperty("MedianNs", out JsonElement median)
+                || median.ValueKind != JsonValueKind.Number || median.GetDouble() <= 0
+                || !e.TryGetProperty("AllocatedBytesPerOp", out JsonElement allocated)
+                || allocated.ValueKind != JsonValueKind.Number || allocated.GetDouble() < 0)
+                return false;
+            if (!seen.Add(dialect + "|" + op))
+                return false;
         }
+        return seen.Count == dialects.Length * operations.Length;
     }
-
-    var shapeActual = new Dictionary<string, (double Us, double Kb)>(StringComparer.Ordinal);
-    foreach (KeyValuePair<string, List<(double Us, double Kb)>> entry in shapeSamples)
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+        or InvalidOperationException or FormatException)
     {
-        double[] us = [.. entry.Value.Select(x => x.Us).Order()];
-        double[] kb = [.. entry.Value.Select(x => x.Kb).Order()];
-        shapeActual[entry.Key] = (us[us.Length / 2], kb[kb.Length / 2]);
+        return false;
     }
-
-    string[] readOps = ["GetByKey", "GetByKeySession", "PooledGetByKey"];
-    string[] writeOps = ["Insert", "PooledInsert", "Update", "PooledUpdate", "BulkInsert", "PooledBulkInsert"];
-    var rowRegex = new Regex(@"^\|\s*(SQLite|MySQL|PostgreSQL)\s*\|(.+)$", RegexOptions.Multiline);
-    var cellRegex = new Regex(@"(\d+(?:\.\d+)?)\s*(µs|ms)\s*/\s*(\d+(?:\.\d+)?)\s*(KB|MB)");
-    foreach (Match row in rowRegex.Matches(shapeSection))
-    {
-        string dialect = row.Groups[1].Value;
-        MatchCollection cells = cellRegex.Matches(row.Groups[2].Value);
-        string[]? ops = cells.Count == 3 ? readOps : cells.Count == 6 ? writeOps : null;
-        if (ops is null)
-        {
-            shapeBad.Add($"{dialect} 行列数 {cells.Count} 无法映射（应为 3 或 6）");
-            continue;
-        }
-        for (int i = 0; i < cells.Count; i++)
-        {
-            if (!shapeActual.TryGetValue(dialect + "|" + ops[i], out var exp)) continue;
-            double gotUs = double.Parse(cells[i].Groups[1].Value, CultureInfo.InvariantCulture)
-                * (cells[i].Groups[2].Value == "ms" ? 1000d : 1d);
-            double gotKb = double.Parse(cells[i].Groups[3].Value, CultureInfo.InvariantCulture)
-                * (cells[i].Groups[4].Value == "MB" ? 1024d : 1d);
-            shapeChecked += 2;
-            // 容差分档（2026-12-09）：时延 25%、内存 200%。原实现两面都 10%，但三批实测的批间
-            // 摆动远超它——MySQL GetByKey 时延 193/233/301µs（+56%）、PooledInsert 内存
-            // 14.5/17.9/41.4KB（+186%）。10% 的结果是每跑一批完整批都红，把「改 README 迁就门禁」
-            // 变成固定动作，属奖励黑客形态。分档后仍能抓本门禁立项时的两类错：时延单位错
-            // （µs↔ms 1000 倍）与内存数量级错（KB↔MB 1024 倍）；放掉的是 10~25% 的混批。
-            if (Math.Abs(gotUs - exp.Us) / exp.Us > 0.25)
-                shapeBad.Add($"{dialect} {ops[i]} 时延 {gotUs:0.###}µs ≠ 实测 {exp.Us:0.###}µs");
-            if (Math.Abs(gotKb - exp.Kb) / exp.Kb > 2.0)
-                shapeBad.Add($"{dialect} {ops[i]} 内存 {gotKb:0.###}KB ≠ 实测 {exp.Kb:0.###}KB");
-        }
-    }
-    if (shapeBad.Count == 0 && shapeChecked == 0)
-        Fail("D16c 调用形态段未解析到任何数值——0 项核对等于门禁失效，先查章节边界或表格形态");
-    else if (shapeBad.Count == 0)
-        Pass($"D16c README 调用形态表与 PerfHub 完整批一致（{shapeChecked} 个数值，{shapeBatches.Count} 批中位：{string.Join(" / ", shapeBatches.Select(Path.GetFileName))}）");
-    else
-        Fail($"D16c README 调用形态表与 PerfHub 实测不一致（{string.Join("；", shapeBad.Take(6))}）——按最近 {shapeBatches.Count} 批中位复算");
 }
 
 // ── D17: 诊断计数声明 = SourceGen 实际描述符（2026-10-31 新增）──
@@ -716,10 +810,8 @@ var analyzerIds = new HashSet<string>(StringComparer.Ordinal);
 var generatorIds = new HashSet<string>(StringComparer.Ordinal);
 if (Directory.Exists("src/PalORM.SourceGen"))
 {
-    foreach (var file in Directory.EnumerateFiles("src/PalORM.SourceGen", "*.cs", SearchOption.AllDirectories))
+    foreach (var file in TrackedFiles("src/PalORM.SourceGen").Where(static f => f.EndsWith(".cs", StringComparison.Ordinal)))
     {
-        var rel = file.Replace('\\', '/');
-        if (rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)) continue;
         foreach (var id in ExtractSourceDiagnosticIds(File.ReadAllText(file)))
         {
             if (Path.GetFileName(file) == "PalORMAnalyzer.cs") analyzerIds.Add(id);
@@ -769,10 +861,9 @@ else
 // docs/API参考.md 曾含 1 个 NUL 字节（file 报 data，Read/Edit 工具无法处理整文件）。
 // 判据：docs/**/*.md 与 README*.md 不含除 \t \n \r 外的 C0 控制字符与 DEL。
 var d18Bad = new List<string>();
-IEnumerable<string> d18Files = Directory.Exists("docs")
-    ? Directory.EnumerateFiles("docs", "*.md", SearchOption.AllDirectories)
-    : [];
-d18Files = d18Files.Concat(Directory.GetFiles(".", "README*.md", SearchOption.TopDirectoryOnly));
+IEnumerable<string> d18Files = TrackedFiles("docs").Where(static f => f.EndsWith(".md", StringComparison.Ordinal));
+d18Files = d18Files.Concat(TrackedFiles(".").Where(static f => f.Count(static c => c == '/') == 0
+    && f.StartsWith("README", StringComparison.Ordinal) && f.EndsWith(".md", StringComparison.Ordinal)));
 foreach (var file in d18Files)
 {
     byte[] bytes = File.ReadAllBytes(file);
@@ -792,14 +883,14 @@ else Fail($"D18 文档含控制字符（{string.Join("；", d18Bad.Take(5))}）"
 // ── D19: README 版本声明 = 包版本真源（2026-12-07：人工核对变机械）──
 // 两处声明：版本行（PalORM / Dapper / Dapper.AOT / EF Core / RepoDb）与 AOT 选型表行
 // （PalORM / Dapper.AOT / RepoDb / EF Core / FreeSql）。期望值来源：Directory.Build.props
-// <Version> 与 bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj 的 PackageReference。
+// <Version> 与 bench/thirdparty-packages.props 的对比库清单（构建时动态注入的同一真源）。
 // 任一处漂移即红——升级依赖时 README 必须在同一提交内同步（与横评批次 meta.packages 同源）。
-static string? D19CrossBenchVersion(string packageId)
+static string? D19ComparePackageVersion(string packageId)
 {
-    const string csproj = "bench/crossbench/PalormProtocol/PalORM.CrossBench.csproj";
-    if (!File.Exists(csproj)) return null;
-    string text = File.ReadAllText(csproj);
-    var m = Regex.Match(text, $@"<PackageReference\s+Include=""{Regex.Escape(packageId)}""\s+Version=""([^""]+)""");
+    const string manifest = "bench/thirdparty-packages.props";
+    if (!File.Exists(manifest)) return null;
+    string text = File.ReadAllText(manifest);
+    var m = Regex.Match(text, $@"<PalORMThirdPartyPackage\s+Include=""{Regex.Escape(packageId)}""\s+Version=""([^""]+)""");
     return m.Success ? m.Groups[1].Value : null;
 }
 
@@ -822,14 +913,14 @@ else
         (string Name, string Declared, string? Actual)[] d19Expectations =
         [
             ("PalORM", d19Declared.Groups[1].Value, pkgVersion),
-            ("Dapper", d19Declared.Groups[2].Value, D19CrossBenchVersion("Dapper")),
-            ("Dapper.AOT", d19Declared.Groups[3].Value, D19CrossBenchVersion("Dapper.AOT")),
-            ("EF Core", d19Declared.Groups[4].Value, D19CrossBenchVersion("Microsoft.EntityFrameworkCore.Sqlite")),
-            ("RepoDb", d19Declared.Groups[5].Value, D19CrossBenchVersion("RepoDb")),
+            ("Dapper", d19Declared.Groups[2].Value, D19ComparePackageVersion("Dapper")),
+            ("Dapper.AOT", d19Declared.Groups[3].Value, D19ComparePackageVersion("Dapper.AOT")),
+            ("EF Core", d19Declared.Groups[4].Value, D19ComparePackageVersion("Microsoft.EntityFrameworkCore.Sqlite")),
+            ("RepoDb", d19Declared.Groups[5].Value, D19ComparePackageVersion("RepoDb")),
         ];
         foreach ((string name, string declaredVersion, string? actual) in d19Expectations)
         {
-            if (actual is null) d19Bad.Add($"{name} 未在 crossbench csproj 找到 PackageReference（README 声明 {declaredVersion}）");
+            if (actual is null) d19Bad.Add($"{name} 未在对比库清单找到条目（README 声明 {declaredVersion}）");
             else if (actual != declaredVersion) d19Bad.Add($"{name} README {declaredVersion} ≠ 实际 {actual}");
         }
     }
@@ -845,10 +936,10 @@ else
         (string Name, string Declared, string? Actual)[] d19AotExpectations =
         [
             ("PalORM", d19AotRow.Groups[1].Value, pkgVersion),
-            ("Dapper.AOT", d19AotRow.Groups[2].Value, D19CrossBenchVersion("Dapper.AOT")),
-            ("RepoDb", d19AotRow.Groups[3].Value, D19CrossBenchVersion("RepoDb")),
-            ("EF Core", d19AotRow.Groups[4].Value, D19CrossBenchVersion("Microsoft.EntityFrameworkCore.Sqlite")),
-            ("FreeSql", d19AotRow.Groups[5].Value, D19CrossBenchVersion("FreeSql")),
+            ("Dapper.AOT", d19AotRow.Groups[2].Value, D19ComparePackageVersion("Dapper.AOT")),
+            ("RepoDb", d19AotRow.Groups[3].Value, D19ComparePackageVersion("RepoDb")),
+            ("EF Core", d19AotRow.Groups[4].Value, D19ComparePackageVersion("Microsoft.EntityFrameworkCore.Sqlite")),
+            ("FreeSql", d19AotRow.Groups[5].Value, D19ComparePackageVersion("FreeSql")),
         ];
         foreach ((string name, string declaredVersion, string? actual) in d19AotExpectations)
         {
@@ -987,6 +1078,35 @@ if (d20Problems.Count == 0)
 else
 {
     Fail($"D20 诊断表可操作性校验失败（{string.Join("；", d20Problems.Take(10))}）");
+}
+
+// ── D21: AGENTS.md 体量预算与可验证事实对账（2026-12-13 智能体文本审计）──
+// 背景：AGENTS.md 曾同时承担项目事实、四系统导航、性能汇报格式与构建策略，
+// 其中大部分已由 .ai/README.md、docs/性能基准规范.md、TableGen.cs 与 pre-commit 承载。
+// 重复文本的固定成本是每次会话的上下文预算，多写入点则必然漂移（本次审计实测
+// D 编号范围在 scripts/README.md、docs/编码规范.md、.ai/README.md 三处各写一个值）。
+// 判据：体量 ≤ 预算；出现的版本/TFM/诊断条数必须等于真源；反引号内相对路径必须存在；
+// D 编号范围声明必须等于本脚本实现的最大编号。自检：四类坏输入必须报红。
+const int d21BudgetBytes = 6144;
+string d21Text = File.Exists("AGENTS.md") ? File.ReadAllText("AGENTS.md") : "";
+int d21MaxD = 0;
+foreach (Match m in Regex.Matches(
+             File.ReadAllText("scripts/doc-consistency-check.cs"), @"// ── D(\d+):"))
+{
+    d21MaxD = Math.Max(d21MaxD, int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture));
+}
+var d21Problems = ValidateAgentsMd(d21Text, d21BudgetBytes, pkgVersion, d21MaxD);
+string d21SelfCheck = D21SelfCheck(pkgVersion);
+if (d21SelfCheck.Length > 0) d21Problems.Add($"D21 判别力自检失败: {d21SelfCheck}");
+
+if (d21Problems.Count == 0)
+{
+    Pass($"D21 AGENTS.md {Encoding.UTF8.GetByteCount(d21Text)} 字节 ≤ {d21BudgetBytes}，"
+        + $"事实与路径对账一致，D 范围声明到 D{d21MaxD}");
+}
+else
+{
+    Fail($"D21 AGENTS.md 预算/事实校验失败（{string.Join("；", d21Problems.Take(10))}）");
 }
 
 Console.WriteLine();
@@ -1192,6 +1312,98 @@ static string D20SelfCheck(string[] groupNames)
     return "";
 }
 
+/// <summary>D21 判据：AGENTS.md 是可执行事实的摘要，不是第二份规范手册。
+/// 返回空列表即通过；每项为一条可定位的问题。</summary>
+static List<string> ValidateAgentsMd(string text, int budgetBytes, string pkgVersion, int maxD)
+{
+    var problems = new List<string>();
+    if (text.Length == 0)
+    {
+        problems.Add("AGENTS.md 缺失或为空");
+        return problems;
+    }
+
+    int bytes = Encoding.UTF8.GetByteCount(text);
+    if (bytes > budgetBytes)
+        problems.Add($"体量 {bytes} > 预算 {budgetBytes} 字节（删重复段落，勿放宽预算）");
+
+    var tfm = Regex.Match(text, @"统一\s*`(net\d+\.\d+)`\s*单目标");
+    if (tfm.Success)
+    {
+        string props = File.Exists("Directory.Build.props")
+            ? File.ReadAllText("Directory.Build.props") : "";
+        var actual = Regex.Match(props, @"<TargetFramework>([^<]+)</TargetFramework>");
+        if (!actual.Success) problems.Add("Directory.Build.props 未找到 TargetFramework");
+        else if (actual.Groups[1].Value != tfm.Groups[1].Value)
+            problems.Add($"AGENTS.md TFM {tfm.Groups[1].Value} ≠ props {actual.Groups[1].Value}");
+    }
+
+    var ver = Regex.Match(text, @"当前\s*(\d+\.\d+\.\d+)");
+    if (ver.Success && pkgVersion.Length > 0 && ver.Groups[1].Value != pkgVersion)
+        problems.Add($"AGENTS.md 版本字面量 {ver.Groups[1].Value} ≠ props {pkgVersion}");
+
+    var errCount = Regex.Match(text, @"error 级[^\n|]*?当前\s*(\d+)\s*条");
+    if (errCount.Success)
+    {
+        int actual = File.Exists(".editorconfig")
+            ? File.ReadLines(".editorconfig").Count(l => Regex.IsMatch(l, @"severity\s*=\s*error"))
+            : -1;
+        if (actual < 0) problems.Add(".editorconfig 缺失，无法核对 error 级条数");
+        else if (actual != int.Parse(errCount.Groups[1].Value, CultureInfo.InvariantCulture))
+            problems.Add($"AGENTS.md error 级 {errCount.Groups[1].Value} 条 ≠ .editorconfig {actual} 条");
+    }
+
+    foreach (Match m in Regex.Matches(text, @"`([^`\n]+)`"))
+    {
+        string token = m.Groups[1].Value.Trim();
+        if (token.Contains(' ') || token.Contains('*') || token.Contains('|')
+            || token.Contains('<') || token.Contains('>') || token.Contains("..", StringComparison.Ordinal))
+        {
+            continue;
+        }
+        if (!token.Contains('/')) continue;
+        if (token.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
+        if (token.StartsWith("~/", StringComparison.Ordinal)) continue;
+        string rel = token.TrimEnd('/');
+        // 本地开发工件（.gitignore 排除，不随主仓 checkout）：.ai 嵌套仓库。
+        // CI checkout 不含它；工作树存在时下方存在性检查照常生效，不存在且属本地工件则跳过。
+        bool localOnlyArtifact = rel == ".ai" || rel.StartsWith(".ai/", StringComparison.Ordinal);
+        if (!File.Exists(rel) && !Directory.Exists(rel) && !localOnlyArtifact)
+            problems.Add($"AGENTS.md 引用路径不存在: {rel}");
+    }
+
+    // D 编号范围声明：任何活文档写 D4/D10-DNN 或 D10-DNN，NN 必须是脚本实现的最大编号。
+    if (maxD > 0)
+    {
+        foreach (string doc in new[] { "scripts/README.md", "docs/编码规范.md", ".ai/README.md" })
+        {
+            if (!File.Exists(doc)) continue;
+            foreach (Match m in Regex.Matches(File.ReadAllText(doc), @"D4/D10-D(\d+)|D10-D(\d+)"))
+            {
+                string declared = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                if (int.Parse(declared, CultureInfo.InvariantCulture) != maxD)
+                    problems.Add($"{doc} D 范围声明到 D{declared} ≠ 脚本实现 D{maxD}");
+            }
+        }
+    }
+
+    return problems;
+}
+
+/// <summary>D21 判别力自检：正例必须绿，超预算/版本不符/路径不存在/诊断条数不符必须红。</summary>
+static string D21SelfCheck(string pkgVersion)
+{
+    const string good = "# T\n\n统一 `net10.0` 单目标。见 `docs/编码规范.md`。\n";
+    if (ValidateAgentsMd(good, 4096, pkgVersion, 0).Count != 0) return "正例被误报";
+    if (ValidateAgentsMd(good, 10, pkgVersion, 0).Count == 0) return "超预算未报红";
+    if (ValidateAgentsMd("当前 0.0.1\n", 4096, "7.6.0", 0).Count == 0) return "版本不符未报红";
+    if (ValidateAgentsMd("见 `docs/不存在-xyz.md`。\n", 4096, pkgVersion, 0).Count == 0)
+        return "不存在路径未报红";
+    if (ValidateAgentsMd("规范 error 级 当前 999 条。\n", 4096, pkgVersion, 0).Count == 0)
+        return "诊断条数不符未报红";
+    return "";
+}
+
 static (string Group1, string Group2)? FirstMatch(string content, string pattern)
 {
     var m = Regex.Match(content, pattern);
@@ -1219,15 +1431,33 @@ static int CountTestMarkers()
     var total = 0;
     foreach (var dir in new[] { "test/PalORM.Core.Tests", "test/PalORM.SourceGen.Tests", "test/PalORM.Integration.Tests" })
     {
-        if (!Directory.Exists(dir)) continue;
-        foreach (var f in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
-        {
-            var rel = f.Replace('\\', '/');
-            if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
+        string prefix = dir + "/";
+        foreach (var f in TrackedFiles(dir).Where(f => f.StartsWith(prefix, StringComparison.Ordinal) && f.EndsWith(".cs", StringComparison.Ordinal)))
             total += File.ReadLines(f).Count(l => l.Contains("[Test]"));
-        }
     }
     return total;
+}
+
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管），未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedFiles(string pattern)
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", $"ls-files -z -- {pattern}")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => !f.Contains("obj/") && !f.Contains("bin/"))
+        .Where(File.Exists)];
 }
 
 static string FindRepoRoot()

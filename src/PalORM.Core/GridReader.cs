@@ -17,6 +17,11 @@ public sealed class GridReader : IAsyncDisposable
     private readonly SessionOperationState.SessionOperationLease _operation;
     private readonly SessionOperationState? _operationState;
     private readonly QueryObservation? _observation;
+    // Q12（2026-12-12 全量重读审计缺陷 L1/L2）：会话内核的收尾对象——流式多结果集的
+    // 命令级事件与观测收尾由它承担（Dispose 时 Complete/Fail）。无会话（builder 直连）时
+    // 为 default（空操作），观测由 _observation 完成。
+    private readonly CommandCompletion _completion;
+    private int _totalRows;
     private readonly Lock _sync = new();
     private bool _readActive;
     private TaskCompletionSource? _readDrained;
@@ -24,10 +29,15 @@ public sealed class GridReader : IAsyncDisposable
     private int _state;
     private bool _healthy = true;
     private readonly bool _validateColumnOrder;
+    private readonly bool _mapQueryColumnsByName;
     private readonly bool _syncRowRead;
     private bool _hasResultSet = true;
+    /// <summary>R2（2026-12-15）：命令终态——0=未定、1=已 Complete、2=已 Fail。首次失败后的
+    /// Dispose 只收资源，不得再发 Complete（原实现先 Fail 再 Complete 双重通知）。</summary>
+    private int _terminalState;
 
     internal readonly record struct GridReaderContext(
+        CommandCompletion Completion = default,
         QueryObservation? Observation = null,
         SessionOperationState.SessionOperationLease Operation = default,
         bool ValidateColumnOrder = false,
@@ -35,16 +45,18 @@ public sealed class GridReader : IAsyncDisposable
         bool SyncRowRead = false,
         DbConnection? Connection = null,
         Func<DbConnection, bool, ValueTask>? ReadConnReturner = null,
-        IQuerySessionResilience? Session = null);
+        IQuerySessionResilience? Session = null,
+        bool MapQueryColumnsByName = false);
 
     internal GridReader(DbDataReader reader, DbCommand command,
+        CommandCompletion completion,
         QueryObservation? observation = null,
         SessionOperationState.SessionOperationLease operation = default,
         bool validateColumnOrder = false,
         SessionOperationState? operationState = null,
         bool syncRowRead = false)
         : this(reader, command, new GridReaderContext(
-            observation, operation, validateColumnOrder, operationState, syncRowRead))
+            completion, observation, operation, validateColumnOrder, operationState, syncRowRead))
     {
     }
 
@@ -52,9 +64,11 @@ public sealed class GridReader : IAsyncDisposable
     {
         _reader = reader;
         _command = command;
+        _completion = context.Completion;
         _observation = context.Observation;
         _operation = context.Operation;
         _validateColumnOrder = context.ValidateColumnOrder;
+        _mapQueryColumnsByName = context.MapQueryColumnsByName;
         _operationState = context.OperationState;
         _syncRowRead = context.SyncRowRead;
         _connection = context.Connection;
@@ -89,9 +103,12 @@ public sealed class GridReader : IAsyncDisposable
                     "No more result sets are available on this GridReader; the query returned fewer result " +
                     "sets than read. Check the number and order of ReadAsync calls against the SQL.");
 
-            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
+            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder && !_mapQueryColumnsByName);
+            if (_mapQueryColumnsByName)
+                factory = NameBoundRowReader<T>.Wrap(factory);
             List<T> list = await ResultListReader.ReadAllAsync(
                 _reader, factory, 16, ct, syncRead: _syncRowRead).ConfigureAwait(false);
+            _totalRows += list.Count;   // Q12：收尾回填的行数（多结果集累计）
 
             _hasResultSet = await _reader.NextResultAsync(ct).ConfigureAwait(false);
             return list;
@@ -129,8 +146,10 @@ public sealed class GridReader : IAsyncDisposable
                     "No more result sets are available on this GridReader; the query returned fewer result " +
                     "sets than read. Check the number and order of ReadFirstAsync calls against the SQL.");
 
-            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder);
-            Func<DbDataReader, T> typedFactory = factory;
+            ColumnOrderValidator.Validate<T>(_reader, _validateColumnOrder && !_mapQueryColumnsByName);
+            Func<DbDataReader, T> typedFactory = _mapQueryColumnsByName
+                ? NameBoundRowReader<T>.Wrap(factory)
+                : factory;
             // DIG-E6（2026-11-24）：与 ReadAsync 的 syncRead 分流对齐——进程内引擎首行读
             // 同样免除驱动异步外壳开销。
             bool hasRow;
@@ -141,6 +160,7 @@ public sealed class GridReader : IAsyncDisposable
             if (hasRow)
             {
                 T result = typedFactory(_reader);
+                _totalRows += 1;   // Q12：首行读取计入行数
                 _hasResultSet = await _reader.NextResultAsync(ct).ConfigureAwait(false);
                 return result;
             }
@@ -162,7 +182,8 @@ public sealed class GridReader : IAsyncDisposable
     /// <b>不损坏连接</b>：<c>_healthy</c> 保持 true，池化读连接归还空闲栈；连接故障
     /// （驱动判定，经 <see cref="IQuerySessionResilience.MarkConnectionPoisoned"/> 内置
     /// IsConnectionFailure 过滤）才丢弃。原实现无条件置不健康，一次取消即让池化读连接被丢弃。
-    /// 观测收尾统一在此完成（cancelled/error 区分沿用既有口径）。</summary>
+    /// <para>Q12：命令级失败收尾（OnFailed + 内核观测）由 <see cref="CommandCompletion.Fail"/>
+    /// 承担；无会话路径的 <see cref="QueryObservation"/> 本地收尾保留（default 收尾为空操作）。</para></summary>
     private void RecordReadFailure(Exception exception, CancellationToken ct)
     {
         bool callerFault = exception is OperationCanceledException
@@ -171,6 +192,11 @@ public sealed class GridReader : IAsyncDisposable
         if (!callerFault)
             _healthy = false;
         _session?.MarkConnectionPoisoned(exception);
+        if (Interlocked.CompareExchange(ref _terminalState, 2, 0) != 0)
+            return;
+        _completion.Fail(
+            exception,
+            cancelled: exception is OperationCanceledException && ct.IsCancellationRequested);
         _observation?.Complete(exception is OperationCanceledException && ct.IsCancellationRequested
             ? "cancelled"
             : "error");
@@ -280,11 +306,23 @@ public sealed class GridReader : IAsyncDisposable
         Exception? fatal = hangException ?? cleanupException;
         if (fatal is not null)
         {
-            _observation?.Complete("error");
+            // Q12：失败收尾（OnFailed + 内核观测）优先于本地观测（两条路径各完成一份，
+            // default 收尾为空操作不会重复触发拦截器）。R2：已失败过不重复通知。
+            if (Interlocked.CompareExchange(ref _terminalState, 2, 0) == 0)
+            {
+                _completion.Fail(fatal, cancelled: false);
+                _observation?.Complete("error");
+            }
             ExceptionDispatchInfo.Capture(fatal).Throw();
         }
 
-        _observation?.Complete("success");
+        // Q12：成功收尾——行数为多结果集累计（无会话路径 default 收尾为空操作，
+        // 观测仍由 _observation 完成）。R2：读失败已发 Fail 时这里只收资源、不再发 Complete。
+        if (Interlocked.CompareExchange(ref _terminalState, 1, 0) == 0)
+        {
+            _completion.Complete(_totalRows);
+            _observation?.Complete("success");
+        }
     }
 
     private static async ValueTask<Exception?> DisposeStepAsync(

@@ -27,7 +27,7 @@ if (!Directory.Exists(coreDir))
 
 var violations = new List<string>();
 int scanned = 0;
-foreach (string path in Directory.EnumerateFiles(coreDir, "*.cs", SearchOption.TopDirectoryOnly))
+foreach (string path in TrackedCoreFiles())
 {
     string name = Path.GetFileName(path);
     scanned++;
@@ -117,6 +117,31 @@ static List<(int Line, string Text)> DirectExecuteCalls(string source)
     return hits;
 }
 
+/// <summary>F-03（2026-12-20）：门禁输入集合取 git ls-files（已纳管）的 src/PalORM.Core 顶层 .cs，
+/// 未跟踪文件不参与。</summary>
+static IEnumerable<string> TrackedCoreFiles()
+{
+    var psi = new System.Diagnostics.ProcessStartInfo("git", "ls-files -z -- src/PalORM.Core")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        StandardOutputEncoding = Encoding.UTF8,
+        StandardErrorEncoding = Encoding.UTF8,
+    };
+    using var process = System.Diagnostics.Process.Start(psi)!;
+    Task<string> stderrDrain = process.StandardError.ReadToEndAsync();
+    string output = process.StandardOutput.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
+    process.WaitForExit();
+    return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static f => f.Replace('\\', '/'))
+        .Where(static f => f.StartsWith("src/PalORM.Core/", StringComparison.Ordinal)
+            && f.EndsWith(".cs", StringComparison.Ordinal)
+            && f.Count(static c => c == '/') == 2
+            && File.Exists(f))];
+}
+
 static string FindRepoRoot()
 {
     string? dir = AppContext.BaseDirectory;
@@ -138,6 +163,7 @@ partial class Program
     {
         ["DataSession.Commands.cs"] = "统一执行内核（五个内核 + 同步执行原语）——I1 的唯一实现点",
         ["DataSession.Schema.cs"] = "迁移 DDL 与 schema 检查（方案 §4.3 豁免通道：Kind=Ddl，默认不触发用户拦截器）",
+        ["DataSession.Migrations.cs"] = "M1 迁移版本表读取与 schema 差异生成器目录查询（只读信息模式查询：版本表已应用集合/列集/索引名；与 DataSession.Schema.cs 同口径）",
         ["DataSession.Transactions.cs"] = "事务控制语句 BEGIN/COMMIT/ROLLBACK（方案 §4.7 白名单）",
         ["DataSession.cs"] = "会话 setup SQL、连接重建 setup、健康检查探针（Kind=Setup/HealthCheck）",
         ["DataSession_Bulk.cs"] = "引擎能力探测 SQL（本地能力判定，Kind=Setup + isInternal）",

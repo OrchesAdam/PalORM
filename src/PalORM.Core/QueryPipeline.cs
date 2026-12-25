@@ -17,7 +17,7 @@ namespace PalORM;
 /// SQL 一起进入批命令；⑥ 拦截器按逻辑查询逐个通知（OnBefore 在执行前一次、OnAfter 携带该
 /// 结果集行数、OnError 覆盖整批失败）。</para>
 /// <para><b>能力门禁</b>：Provider 未声明 <see cref="IDbProvider.SupportsQueryPipeline"/> 时回退
-/// 顺序执行（SQLite 当前即此路径，语义一致、无往返收益）。<c>WithCache</c>/<c>AsPrepared</c>/
+/// 顺序执行（SQLite 当前即此路径，语义一致、无往返收益）。<c>AsPrepared</c>/
 /// <c>ForRead</c>/builder 级 <c>WithTransaction</c> 在管道内不受支持——入队时明确拒绝，避免静默丢弃。
 /// <c>WithTracing</c>/<c>WithMetrics</c> 受支持：各入队 builder 的开关合并为批级开关，由统一内核
 /// 发射一份批级观测（P1-6，2026-12-06）。</para>
@@ -27,6 +27,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     where TProvider : IDbProvider
 {
     private readonly DataSession<TProvider> _session;
+    private readonly long _sessionRentEpoch;
     private readonly List<PipelineItem> _items = [];
     private object?[] _results = [];
     private long[] _scalarResults = [];
@@ -43,7 +44,11 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     /// 逐项掩码仍经 <see cref="QueryContext"/> 精确传递）。</summary>
     private Dictionary<string, string>? _sensitiveMasks;
 
-    internal QueryPipeline(DataSession<TProvider> session) => _session = session;
+    internal QueryPipeline(DataSession<TProvider> session)
+    {
+        _session = session;
+        _sessionRentEpoch = session.RentEpoch;
+    }
 
     /// <summary>入队一条返回实体列表的查询。</summary>
     /// <typeparam name="T">实体或投影类型。</typeparam>
@@ -93,15 +98,30 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         ValidateAdd();
         // L-3（2026-12-05）：原始 SQL 可任意改写连接态（SET/PRAGMA）——入队即标脏，
         // 池化租出路径据此复位（与 QueryAsync/ExecuteAsync 的标脏口径一致）。
-        _session.MarkConnectionStateUnknownForRawSql(null);
-        string text = FormattableSqlFormatter.FormatCached(sql.Format, 0, sql.ArgumentCount, TProvider.Dialect);
-        var parameters = new DbParameter[sql.ArgumentCount];
-        for (int i = 0; i < sql.ArgumentCount; i++)
-            parameters[i] = TProvider.CreateParameter(
-                ParameterNameCache.GetName(i), sql.GetArgument(i));
+        // S04：按语句首关键字分类——只读查询入队不置脏。
+        if (RawSqlClassifier.MayMutateConnectionState(sql.Format))
+            _session.MarkConnectionStateUnknownForRawSql(null);
+        FormattableCommandSql formattedPipelineSql = FormattableSqlFormatter.FormatCommandSql(sql, 0, TProvider.Dialect);
+        string text = formattedPipelineSql.Sql;
+        DbParameter[] parameters;
+        if (formattedPipelineSql.Plan is { } bindPlan)
+        {
+            parameters = FormattableBinding.Materialize(bindPlan, new FormattableParameterFactory(
+                TProvider.CreateParameter, TProvider.CreateTypedArrayParameter, TProvider.ApplyParameterTypeHint));
+        }
+        else
+        {
+            parameters = new DbParameter[sql.ArgumentCount];
+            for (int i = 0; i < sql.ArgumentCount; i++)
+                parameters[i] = TProvider.CreateParameter(
+                    ParameterNameCache.GetName(i), sql.GetArgument(i));
+        }
         List<IQueryInterceptor> interceptors = _session.PipelineInterceptors;
+        Func<DbDataReader, T> structFactory = DataSession<TProvider>.GetRowFactory<T>();
         var item = new PipelineStructList<T>(
-            DataSession<TProvider>.GetRowFactory<T>(), _session.PreferSynchronousRowRead)
+            structFactory, _session.PreferSynchronousRowRead,
+            _session.PipelineValidateColumnOrder && !_session.PipelineMapQueryColumnsByName,
+            _session.PipelineMapQueryColumnsByName)
         {
             Sql = text,
             Parameters = parameters,
@@ -132,17 +152,30 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         if (_session.PipelineParallelReadScopeActive)
             throw new InvalidOperationException(
                 "A query pipeline cannot run inside a parallel-read scope; complete that scope first.");
+        if (_session.RentEpoch != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The query pipeline was created during a previous rental of this pooled DataSession; "
+                + "create a new pipeline for the current rental.");
+        }
 
         // L-8（2026-12-05）：_executed 在租约获取之后置位——EnterPipelineRead 可能因
         // 并行读作用域/活动操作直接抛出（前置检查只覆盖作用域，门禁还有其它拒绝面），
         // 原顺序会让一次失败的启动消耗掉管道的一次性语义。
         using SessionOperationState.SessionOperationLease lease = _session.EnterPipelineRead();
+        if (_session.RentEpoch != _sessionRentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The query pipeline was created during a previous rental of this pooled DataSession; "
+                + "create a new pipeline for the current rental.");
+        }
         _executed = true;
+        await _session.RebuildConnectionIfNeededAsync(ct).ConfigureAwait(false);
         DbTransaction? transaction = _session.PipelineTransaction;
         _results = new object?[_items.Count];
         _scalarResults = new long[_items.Count];
         if (TProvider.SupportsQueryPipeline)
-            await ExecuteBatchedAsync(transaction, ct).ConfigureAwait(false);
+            await ExecuteBatchedAsync(_session.PipelineConnection, transaction, ct).ConfigureAwait(false);
         else
         {
             await ExecuteSequentialAsync(transaction, ct).ConfigureAwait(false);
@@ -196,12 +229,33 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 $"A query pipeline supports at most {TProvider.MaxPipelineCommands} commands for this provider.");
     }
 
+    /// <summary>Q4/Q3（2026-12-15）：入队前校验 builder 已初始化且属于当前会话当前租期；
+    /// 管道 Count 明确拒绝 Take/Skip/Lock（BuildCountSql 会静默忽略它们）。</summary>
+    private void ValidateBuilderForKind<T>(QueryBuilder<T> builder, PipelineKind kind)
+        where T : class
+    {
+        builder.ThrowIfUninitialized();
+        if (!ReferenceEquals(builder._session, _session) || builder._sessionRentEpoch != _session.RentEpoch)
+        {
+            throw new InvalidOperationException(
+                "The query builder was created by a different DataSession (or by a previous rental of this pooled session). "
+                + "A pipeline can only execute builders created from the same session and current rental; create a new builder with From<T>().");
+        }
+        if (kind != PipelineKind.Count) return;
+        if (builder._take.HasValue || builder._skip.HasValue)
+        {
+            throw new NotSupportedException(
+                "Count inside a query pipeline does not support Take/Skip modifiers; the count would silently ignore them. "
+                + "Remove Take/Skip from the builder, or use Query(builder) and count the returned rows.");
+        }
+        if (builder.HasClause(QueryClauseKind.Lock))
+            throw new NotSupportedException("Lock clauses are not supported for Count inside a query pipeline.");
+    }
+
     private int Add<T>(QueryBuilder<T> builder, PipelineKind kind)
         where T : class
     {
         ValidateAdd();
-        if (builder._cacheKey is not null)
-            throw new NotSupportedException("WithCache is not supported inside a query pipeline.");
         if (builder._prepared)
             throw new NotSupportedException("AsPrepared is not supported inside a query pipeline.");
         // P1-6（2026-12-06）：WithTracing/WithMetrics 不再拒绝——合并为批级开关，执行时交给
@@ -214,16 +268,18 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         if (builder._selectColumns is not null)
             throw new NotSupportedException(
                 "Select projection is not supported inside a query pipeline; the pipeline materializes the full entity row factory.");
+        ValidateBuilderForKind(builder, kind);
 
         string sql = kind == PipelineKind.Count ? builder.BuildCountSql() : builder.BuildSql();
         IReadOnlyList<DbParameter> parameters =
             kind == PipelineKind.Count ? builder.GetCountParameters() : builder.GetQueryParameters();
         var context = new QueryContext(sql, parameters, builder._sensitiveMasks);
         bool syncRead = _session.PreferSynchronousRowRead;
+        bool validate = _session.PipelineValidateColumnOrder;
         PipelineItem item = kind switch
         {
-            PipelineKind.List => new PipelineList<T>(builder._factory, syncRead, _session.CompiledCapacity<T>()),
-            PipelineKind.First => new PipelineFirst<T>(builder._factory, syncRead),
+            PipelineKind.List => new PipelineList<T>(builder._factory, syncRead, _session.PipelineListCapacity<T>(builder._take), validate),
+            PipelineKind.First => new PipelineFirst<T>(builder._factory, syncRead, validate),
             _ => new PipelineCount(syncRead),
         };
         item.Sql = sql;
@@ -246,13 +302,12 @@ public sealed class QueryPipeline<TProvider> : IDisposable
     }
 
     private async ValueTask ExecuteBatchedAsync(
-        DbTransaction? transaction, CancellationToken ct)
+        DbConnection connection, DbTransaction? transaction, CancellationToken ct)
     {
         int beforeNotified = 0;
-        int completed = 0;
+        var state = new PipelineBatchState(_items, _results, _scalarResults);
         try
         {
-        DbConnection connection = _session.PipelineConnection;
         await using DbBatch batch = connection.CreateBatch();
         batch.Transaction = transaction;
         batch.Timeout = DbOptions.ToCommandTimeoutSeconds(ResolveBatchTimeout());
@@ -271,46 +326,72 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         // P3-6：逐项计时——DbBatch 无单语句计时面，这里把每项从"开始等待本项结果"
         // 到物化完成计为该项 Elapsed（首项含批派发，后续项含前一结果集读完后服务端
         // 执行本语句的时间）。旧实现整批共用一个起点，OnAfter 报的是批累计。
-        long? firstStart = _items[0].Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
-        CommandReader execution =
-            await _session.ExecuteBatchReaderWithPoisonAsync(
-                batch, CommandKind.Select, ct, PipelineExecutionOptions()).ConfigureAwait(false);
-        await using DbDataReader reader = execution.Reader;
-        int pipelineRows = 0;
-        for (int index = 0; index < _items.Count; index++)
-        {
-            PipelineItem item = _items[index];
-            long? itemStart = firstStart;
-            if (index > 0)
-                itemStart = item.Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
-            if (index > 0 && !await reader.NextResultAsync(ct).ConfigureAwait(false))
-            {
-                throw new InvalidOperationException(
-                    $"Query pipeline batch returned only {index} result set(s) for {_items.Count} command(s).");
-            }
-            PipelineMaterialization materialization =
-                await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
-            _results[index] = materialization.Payload;
-            _scalarResults[index] = materialization.ScalarValue;
-            QueryBuilderExtensions.NotifyInterceptorsOnAfter(
-                item.Interceptors, item.Context, itemStart, materialization.Rows);
-            pipelineRows += materialization.Rows;
-            completed = index + 1;
-        }
-        execution.Completion.Complete(pipelineRows);
+        state.FirstStart = _items[0].Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
+        // Q01b：批 reader + 多结果集编排走内核——物化/读取失败时命令级 OnFailed、观测收尾
+        // 与判死由内核统一承担（原实现只判死，无 Completion.Fail）。
+        _ = await _session.ExecuteBatchReaderMaterializeWithPoisonAsync<
+            BatchPipelineMaterializer, PipelineBatchState, int>(
+            batch, CommandKind.Select, state, ct, PipelineExecutionOptions()).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
             // 批打开后的任一读取/物化失败统一置判死（MarkConnectionPoisoned 内部按
-            // IsConnectionFailure 过滤，参数绑定类错误不会误判）
+            // IsConnectionFailure 过滤，参数绑定类错误不会误判）；内核已判死一次，此处
+            // 覆盖 OnBefore/绑定阶段的失败。
             _session.MarkConnectionPoisoned(exception);
             // 只通知已收到 OnBefore 且未收到 OnAfter 的项：已成功项不重复报错，
             // 尚未开始绑定参数的项也不误报
-            for (int failed = completed; failed < beforeNotified; failed++)
+            for (int failed = state.Completed; failed < beforeNotified; failed++)
                 QueryBuilderExtensions.NotifyInterceptorsOnError(
                     _items[failed].Interceptors, _items[failed].Context, exception);
             throw;
         }
+    }
+
+    /// <summary>Q01b：批路径的多结果集编排状态——<see cref="Completed"/> 供 catch 读取
+    /// 已成功项数（逐项查询拦截器 OnError 只报未完成项）。class 引用跨异常路径回写。</summary>
+    private sealed class PipelineBatchState(
+        IReadOnlyList<PipelineItem> items, object?[] results, long[] scalarResults)
+    {
+        internal IReadOnlyList<PipelineItem> Items { get; } = items;
+        internal object?[] Results { get; } = results;
+        internal long[] ScalarResults { get; } = scalarResults;
+        internal long? FirstStart { get; set; }
+        internal int Completed { get; set; }
+    }
+
+    /// <summary>Q01b：批路径物化策略——逐结果集推进并物化，逐项通知查询拦截器 OnAfter；
+    /// 结果集数量不足时抛 <see cref="InvalidOperationException"/>（同迁移前口径）。</summary>
+    private readonly struct BatchPipelineMaterializer : IReaderMaterializer<PipelineBatchState, int>
+    {
+        public static async ValueTask<int> MaterializeAsync(
+            DbDataReader reader, PipelineBatchState state, CancellationToken ct)
+        {
+            int pipelineRows = 0;
+            for (int index = 0; index < state.Items.Count; index++)
+            {
+                PipelineItem item = state.Items[index];
+                long? itemStart = state.FirstStart;
+                if (index > 0)
+                    itemStart = item.Interceptors.Count > 0 ? Stopwatch.GetTimestamp() : null;
+                if (index > 0 && !await reader.NextResultAsync(ct).ConfigureAwait(false))
+                {
+                    throw new InvalidOperationException(
+                        $"Query pipeline batch returned only {index} result set(s) for {state.Items.Count} command(s).");
+                }
+                PipelineMaterialization materialization =
+                    await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
+                state.Results[index] = materialization.Payload;
+                state.ScalarResults[index] = materialization.ScalarValue;
+                QueryBuilderExtensions.NotifyInterceptorsOnAfter(
+                    item.Interceptors, item.Context, itemStart, materialization.Rows);
+                pipelineRows += materialization.Rows;
+                state.Completed = index + 1;
+            }
+            return pipelineRows;
+        }
+
+        public static int RowCount(int rows) => rows;
     }
 
     private async ValueTask ExecuteSequentialAsync(
@@ -329,13 +410,10 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             try
             {
                 QueryBuilderExtensions.NotifyInterceptorsOnBefore(item.Interceptors, item.Context);
-                CommandReader execution =
-                    await _session.ExecuteReaderWithPoisonAsync(
-                        command, CommandKind.Select, ct, PipelineExecutionOptions()).ConfigureAwait(false);
-                PipelineMaterialization materialization;
-                await using (DbDataReader reader = execution.Reader)
-                    materialization = await item.MaterializeAsync(reader, ct).ConfigureAwait(false);
-                execution.Completion.Complete(materialization.Rows);
+                // Q01b：单命令读物化走内核（Complete/Fail/判死由内核承担）。
+                PipelineMaterialization materialization = await _session.ExecuteReaderMaterializeWithPoisonAsync<
+                    SequentialPipelineMaterializer, PipelineItem, PipelineMaterialization>(
+                    command, CommandKind.Select, item, ct, PipelineExecutionOptions()).ConfigureAwait(false);
                 _results[index] = materialization.Payload;
                 _scalarResults[index] = materialization.ScalarValue;
                 QueryBuilderExtensions.NotifyInterceptorsOnAfter(
@@ -348,6 +426,17 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 throw;
             }
         }
+    }
+
+    /// <summary>Q01b：顺序路径物化策略——单项物化（List/First/Count 由 PipelineItem 分派）。</summary>
+    private readonly struct SequentialPipelineMaterializer :
+        IReaderMaterializer<PipelineItem, PipelineMaterialization>
+    {
+        public static ValueTask<PipelineMaterialization> MaterializeAsync(
+            DbDataReader reader, PipelineItem state, CancellationToken ct)
+            => state.MaterializeAsync(reader, ct);
+
+        public static int RowCount(PipelineMaterialization result) => result.Rows;
     }
 
     /// <summary>整批超时取各逻辑查询请求值与会话默认值的最大者（批级只有一个超时面）。</summary>
@@ -403,26 +492,34 @@ public sealed class QueryPipeline<TProvider> : IDisposable
             DbDataReader reader, CancellationToken ct);
     }
 
-    private sealed class PipelineList<T>(Func<DbDataReader, T> factory, bool syncRead, int initialCapacity = 16) : PipelineItem
+    private sealed class PipelineList<T>(Func<DbDataReader, T> factory, bool syncRead, int initialCapacity = 16, bool validate = false) : PipelineItem
         where T : class
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
             List<T> list = await ResultListReader.ReadAllAsync(
-                reader, factory, initialCapacity, ct, syncRead: syncRead).ConfigureAwait(false);
+                reader, factory, initialCapacity, ct,
+                validate ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                syncRead: syncRead).ConfigureAwait(false);
             return new PipelineMaterialization(list, list.Count);
         }
     }
 
-    private sealed class PipelineStructList<T>(Func<DbDataReader, T> factory, bool syncRead) : PipelineItem
+    private sealed class PipelineStructList<T>(
+        Func<DbDataReader, T> factory, bool syncRead, bool validate = false, bool mapByName = false) : PipelineItem
         where T : struct
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
             DbDataReader reader, CancellationToken ct)
         {
+            Func<DbDataReader, T> resolvedFactory = mapByName
+                ? NameBoundRowReader<T>.Wrap(factory)
+                : factory;
             List<T> list = await ResultListReader.ReadAllAsync(
-                reader, factory, 16, ct, syncRead: syncRead).ConfigureAwait(false);
+                reader, resolvedFactory, 16, ct,
+                validate ? static r => ColumnOrderValidator.Validate<T>(r, true) : null,
+                syncRead: syncRead).ConfigureAwait(false);
             return new PipelineMaterialization(list, list.Count);
         }
     }
@@ -433,7 +530,7 @@ public sealed class QueryPipeline<TProvider> : IDisposable
         return reader.Read();
     }
 
-    private sealed class PipelineFirst<T>(Func<DbDataReader, T> factory, bool syncRead = false) : PipelineItem
+    private sealed class PipelineFirst<T>(Func<DbDataReader, T> factory, bool syncRead = false, bool validate = false) : PipelineItem
         where T : class
     {
         internal override async ValueTask<PipelineMaterialization> MaterializeAsync(
@@ -444,6 +541,8 @@ public sealed class QueryPipeline<TProvider> : IDisposable
                 : await reader.ReadAsync(ct).ConfigureAwait(false);
             if (!hasRow)
                 return new PipelineMaterialization(null, 0);
+            if (validate)
+                ColumnOrderValidator.Validate<T>(reader, true);
             return new PipelineMaterialization(factory(reader), 1);
         }
     }
