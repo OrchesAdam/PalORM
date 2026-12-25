@@ -1,7 +1,7 @@
 # PalORM API 参考
 
 > v7.8.0 · .NET 10 · C# 14 · 源生成器驱动 · 零运行时反射
-> 测试: 全仓库 2536 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
+> 测试: 全仓库 2587 项 `[Test]` 声明（Core + SourceGen + Integration；外部 DB 测试标注 `Category=ExternalDatabase` 不计入 badge，B14 口径）
 > 构建: 0 警告 / 0 错误（SonarAnalyzer P0+P1 全 error）
 > Native AOT: 三 Provider publish + 原生运行通过
 
@@ -652,7 +652,7 @@ IL 随列数增长（4 列 ≈1032 B、30 列 ≈2392 B）——固定"每块 N 
 | `CacheStore`（静态类 `Set`/`TryGet`/`Clear`） | 无（查询结果缓存已于 7.8.0 整体移除，见 ADR-AA） | 全局可变状态（ADR-C）；且静态入口读共享单桶，与连接分桶**不共享存储** |
 | `DataSessionFactory<T>` | `DataSessionPool<T>`（实现 `IDataSessionFactory<T>`） | 四个成员全是转发 |
 | `ScopedQueryCache`（public 形态） | 无（查询结果缓存已于 7.8.0 整体移除，见 ADR-AA） | 接口方法只读写共享桶，`Resolve` 是 internal，外部 new 永远拿不到分桶 |
-| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 58 = 53 + 5） |
+| `[Schema]` / `[Database]` 特性与 `Table.Schema` / `Table.Database` | 无（限定名从未被支持） | API-04 终态：属性与特性删除，PALORM011 同步移除（诊断 59 = 53 + 6） |
 | `PalORM_Runtime.CommandSqls` / `CreateTableSql`（公共只读视图） | `CommandSqlsByDialect` / `CreateTableSqlByDialect` | API-26：运行时内部字段保留，旧生成物注册兼容不受影响 |
 | `CrudMetadata.Sqls` 与 legacy 6 参构造（内部契约） | 方言 SQL（`CommandSqlsByDialect`） | 契约协议版本升至 2；旧模型程序集与新 Core 混用由版本握手拦为可读异常 |
 

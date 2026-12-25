@@ -136,7 +136,7 @@ Report("props/csproj 的 <Version> 属性",
 // 2026-09-28（v6.0.1 发布实测）：PackageReference 残留扫描收窄到 PalORM.* 包——第三方
 // 依赖版本与 PalORM 版本号巧合（如 AsmResolver 6.0.0）会构成发布阻断误报；
 // 自家版本残留的载体恒为 PalORM.* 前缀引用。
-var pkgRefPattern = new Regex($"Include=\"PalORM\\.[A-Za-z]+\"[^>]*Version=\"{oldRe}\"");
+var pkgRefPattern = new Regex($"Include=\"(?:CrestCreates\\.)?PalORM\\.[A-Za-z]+\"[^>]*Version=\"{oldRe}\"");
 Report("PackageReference Version= 属性（PalORM.* 包）", GrepRecursiveEx(".", "*.csproj", pkgRefPattern));
 
 var readmeLines = File.Exists("README.md") ? File.ReadAllLines("README.md") : [];
@@ -160,7 +160,7 @@ Report("src 双引号版本字面量（含 ToolVersion）",
 // 判据 B：全部 PalORM.* PackageReference 行中凡含 placeholder/TODO/FIXME 字样的行
 //   ——兜住"新版本号写好了但行内带占位标记"的中间态提交。
 var consumerCsproj = "test/PalORM.PackageConsumer.Aot/PalORM.PackageConsumer.Aot.csproj";
-var anyPkgRef = new Regex("Include=\"PalORM\\.[A-Za-z]+\"[^>]*Version=\"");
+var anyPkgRef = new Regex("Include=\"(?:CrestCreates\\.)?PalORM\\.[A-Za-z]+\"[^>]*Version=\"");
 if (newVersion.Length > 0 && File.Exists(consumerCsproj))
 {
     var newRe = Regex.Escape(newVersion);

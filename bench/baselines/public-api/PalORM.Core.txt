@@ -633,9 +633,6 @@ P:PalORM.DataSession`1|IsManagedSession|System.Boolean
 P:PalORM.DataSession`1|LastMigrationResult|PalORM.MigrationResult
 P:PalORM.DataSession`1|LastMigrationSkippedIndexes|System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib]]
 P:PalORM.DataSession`1|ManagedLease|PalORM.ManagedSessionLease
-P:PalORM.DbOptions|CircuitBreakerResetAfter|System.TimeSpan
-P:PalORM.DbOptions|CircuitBreakerScope|PalORM.CircuitBreakerScope
-P:PalORM.DbOptions|CircuitBreakerThreshold|System.Int32
 P:PalORM.DbOptions|CommandInterceptors|System.Collections.Generic.IReadOnlyList`1[[PalORM.ICommandInterceptor, PalORM.Core]]
 P:PalORM.DbOptions|CommandTimeout|System.TimeSpan
 P:PalORM.DbOptions|ConnectionStringTuning|PalORM.ConnectionStringTuning

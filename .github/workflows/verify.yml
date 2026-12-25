@@ -131,7 +131,7 @@ jobs:
                       <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
                     </PropertyGroup>
                     <ItemGroup>
-                      <PackageReference Include="PalORM.Core" Version="$VERSION" />
+                      <PackageReference Include="CrestCreates.PalORM.Core" Version="$VERSION" />
                       <PackageReference Include="PalORM.Sqlite" Version="$VERSION" />
                     </ItemGroup>
                   </Project>
@@ -169,7 +169,7 @@ jobs:
                       <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
                     </packageSources>
                     <packageSourceMapping>
-                      <packageSource key="local"><package pattern="PalORM.*" /></packageSource>
+                      <packageSource key="local"><package pattern="PalORM.*" /><package pattern="CrestCreates.PalORM.*" /></packageSource>
                       <packageSource key="nuget.org"><package pattern="*" /></packageSource>
                     </packageSourceMapping>
                   </configuration>
