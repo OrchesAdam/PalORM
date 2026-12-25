@@ -13,8 +13,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="PalORM.Core" Version="7.6.0" />
-    <PackageReference Include="PalORM.Sqlite" Version="7.6.0" />
-    <PackageReference Include="PalORM.SourceGen" Version="7.6.0" PrivateAssets="all" />
+    <PackageReference Include="CrestCreates.PalORM.Core" Version="7.9.0-crest.7" />
+    <PackageReference Include="PalORM.Sqlite" Version="7.9.0-crest.7" />
+    <PackageReference Include="CrestCreates.PalORM.SourceGen" Version="7.9.0-crest.7" PrivateAssets="all" />
   </ItemGroup>
 </Project>

@@ -51,7 +51,7 @@ try
 
     // 2026-12-06 增：nuspec 依赖版本与 CPM 对账。此前只验证包能加载，第三方依赖
     // 版本漂移（Npgsql/MySqlConnector/SQLite）要到发布后消费者侧才暴露。
-    if (!VerifyNuspecDependencies(packages))
+    if (!VerifyNuspecDependencies(packages, version))
     {
         return 1;
     }
@@ -67,8 +67,8 @@ try
             <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
           </PropertyGroup>
           <ItemGroup>
-            <PackageReference Include="PalORM.Core" Version="{version}" />
-            <PackageReference Include="PalORM.SourceGen" Version="{version}"
+            <PackageReference Include="CrestCreates.PalORM.Core" Version="{version}" />
+            <PackageReference Include="CrestCreates.PalORM.SourceGen" Version="{version}"
                               OutputItemType="Analyzer"
                               ReferenceOutputAssembly="false" />
           </ItemGroup>
@@ -166,6 +166,7 @@ try
           <packageSourceMapping>
             <packageSource key="local">
               <package pattern="PalORM.*" />
+              <package pattern="CrestCreates.PalORM.*" />
             </packageSource>
             <packageSource key="nuget.org">
               <package pattern="*" />
@@ -264,9 +265,9 @@ static int RunDotnet(string arguments, bool inheritStdout, bool inheritStderr)
 }
 
 // nuspec 第三方依赖版本必须与 Directory.Packages.props 的 CPM 声明一致。
-// 包间依赖（PalORM.*）跳过：其版本由本次 pack 统一派生。nuspec 版本可能是
+// 本次 pack 的五个包间依赖校验真实本地包 ID 和统一版本；第三方依赖与 CPM 对账。nuspec 版本可能是
 // 精确值或范围（"[3.0.0, )" / "[3.0.0]"），统一取下限后精确比对。
-static bool VerifyNuspecDependencies(string packagesDir)
+static bool VerifyNuspecDependencies(string packagesDir, string version)
 {
     var cpm = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     var propsPath = Path.Combine(Environment.CurrentDirectory, "Directory.Packages.props");
@@ -281,7 +282,15 @@ static bool VerifyNuspecDependencies(string packagesDir)
         }
     }
 
+    var internalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "CrestCreates.PalORM.Core", "CrestCreates.PalORM.SourceGen", "CrestCreates.PalORM.PostgreSql",
+        "PalORM.Sqlite", "PalORM.MySql"
+    };
     var problems = new List<string>();
+    foreach (var id in internalIds)
+        if (!File.Exists(Path.Combine(packagesDir, $"{id}.{version}.nupkg")))
+            problems.Add($"Expected local package missing: {id} {version}");
     var packageCount = 0;
     var checkedDeps = 0;
     foreach (var nupkg in Directory.GetFiles(packagesDir, "*.nupkg"))
@@ -301,13 +310,15 @@ static bool VerifyNuspecDependencies(string packagesDir)
         {
             var id = dep.Attribute("id")?.Value ?? "";
             var raw = dep.Attribute("version")?.Value ?? "";
-            if (id.Length == 0 || id.StartsWith("PalORM.", StringComparison.OrdinalIgnoreCase))
+            var lower = raw.Trim().TrimStart('[').TrimStart('(').TrimEnd(']').TrimEnd(')')
+                .Split(',')[0].Trim();
+            if (internalIds.Contains(id))
             {
+                if (!string.Equals(lower, version, StringComparison.OrdinalIgnoreCase))
+                    problems.Add($"{Path.GetFileName(nupkg)}: {id} {raw} ≠ local {version}");
                 continue;
             }
             checkedDeps++;
-            var lower = raw.Trim().TrimStart('[').TrimStart('(').TrimEnd(']').TrimEnd(')')
-                .Split(',')[0].Trim();
             if (!cpm.TryGetValue(id, out var cpmVersion))
             {
                 problems.Add($"{Path.GetFileName(nupkg)}: {id} {raw}（CPM 未登记）");

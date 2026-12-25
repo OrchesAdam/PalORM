@@ -3,6 +3,158 @@
 本项目遵循 [Semantic Versioning 2.0.0](https://semver.org/lang/zh-CN) 规范。
 
 
+## [7.9.0] - 2026-12-24
+
+原生 SQL 按列名映射与参数增强，会话租期与迁移边界收紧。
+
+### 破坏性/行为变更
+
+- **旧 builder/批/管道/存储过程跨租期复用被拒**：这些对象只在创建它们的租期有效，跨租期（含池化归还后再租出）执行抛 `InvalidOperationException`，克隆也不重新授权。升级动作：每个租期重新创建 `From<T>()`/`CreateBatch()`/`CreatePipeline()`/`StoredProcBuilder`，不要跨租期缓存；原实现会直接在新租期连接上执行，可能越过租户与过滤边界。
+- **已完成事务的派生任务被拒**：事务回调内派生的任务在事务结束后再使用会话抛 `InvalidOperationException`，事务结束后原调用方仍可正常使用会话。升级动作：在事务回调内等待派生任务完成；原实现可在会话空闲时绕过事务自动提交写入。
+- **参数预算与未初始化包装值显式拒绝**：最终语句绑定参数数超方言上限时一律抛 `ArgumentException`（`WhereIn` 与 `Take`/`Skip` 的调用顺序不再影响判定），`default(SqlInValue<T>)`/`default(SqlAnyValue<T>)` 同样抛 `ArgumentException`。升级动作：确保包装值已初始化，最终语句参数数不超过方言预算（SQLite 999）；原实现可构造超限语句或抛 `NullReferenceException`。
+- **迁移声明无法解析改为编译期 Error**：`Migrations/` 前缀下声明缺失、SQL 无法解析或声明无效时直接报 `PALORM061` Error，且不再发布残缺迁移清单。升级动作：补齐或修正迁移声明与文件后再构建；原实现可静默跳过缺失文件并继续登记后续版本。
+- **迁移方言段名归一化改变既有正文**：`-- @pg`/`@postgresql`、`-- @my`/`@mysql`、`-- @sq`/`@sqlite` 与 `Provider` 属性共用归一化规则（`@all` 单独保留），此前被忽略的别名段现在会选中对应正文。升级动作：已部署版本先用旧版产物、版本表与实际表结构三方核对，需向前修复版本而非覆盖旧记录或跳过 checksum；只改已选段时 SQL 与校验和随之变化。
+- **差异脚本生成需会话空闲**：`SchemaScriptGenerator` 的单实体与全量入口现在取得会话操作租约，存在未释放的 reader 或活动操作时抛 `InvalidOperationException`。升级动作：释放 reader 或结束活动操作后再生成差异脚本。
+
+### 新功能
+
+- **原生 SQL 按列名映射（A）**：`DbOptions.MapQueryColumnsByName`（默认 false）让原生 SQL 与存储过程结果集按映射列名（`OrdinalIgnoreCase`）解析下标，任意列序/别名可用；缺失列与重名列抛 `InvalidOperationException`（消息含类型与列名），多余列忽略，空结果集不解析，解析结果为 `0..N-1` 时复用 ordinal 快路径；覆盖 `QueryAsync`/`QueryFirstAsync`/`QuerySingleAsync`/`QueryAsyncEnumerable`/`QueryStructsAsync`/`QueryMultiple`/`GridReader`/`StoredProc`/`Compile`/`QueryPipeline.QueryStructs`，`From<T>()` 生成 SQL 始终 ordinal。开启后列序断言由按名存在性检查替代。
+- **`[Projection]` 构造器物化**：无公有无参构造的类投影按唯一可用公有构造器物化（参数按映射列名匹配、类型一致、覆盖全部映射列），支持位置 `record class` 与只读构造类；无可用/歧义构造器编译期报 `PALORM067`（Error）；`record struct` 路径不变。raw SQL 查询族泛型约束 `where T : class, new()` 放宽为 `where T : class`。
+- **原生 SQL 参数增强（B）**：`SqlIn.Values(ids)` 展开 `IN (@p0, @p1, …)`（三方言，空集/超方言参数上限在格式化阶段抛 `ArgumentException`）；`SqlAny.Of(ids)`（仅 PG）生成单个 `= ANY(@p0)` 数组参数；`SqlParam.WithDbType` / `SqlParam.WithProviderType` 单参数类型提示；PG 支持 jsonb/json/uuid/bytea/text/timestamptz 并提供 `PgSql.Jsonb` 等辅助；`IDbProvider` 新增默认抛 `NotSupportedException` 的静态虚方法 `ApplyParameterTypeHint`。含包装类型的 SQL 不进入 4096 形状缓存且不走复用命令槽，默认路径零变化。
+- **存储过程输出绑定（D）**：`StoredProcBuilder.WithInputOutputParam<T>(name, value)` 与 `WithOutputParam<T>(name, Action<T?>)` 完成回调（命令成功且读取器释放后调用一次，`DBNull` 转 `default(T)`，回调异常传播；`QueryAsync<T>` 与 `ExecuteAsync` 均触发）。
+
+### 修复
+
+- **连接配置改写缓存跨配置串值**：MySQL/PostgreSQL 的连接串改写缓存键改为 `ConnectionRewriteKey` 强类型完整快照（连接串指纹 + Provider + 策略版本 + 池/预编译默认旋钮 + `ConnectionStringTuning` 全部字段与 null 状态），同连接串先后使用不同调优配置时各自生效；新增键完整性测试（`ConnectionStringTuning` 新增字段漏同步即红）。
+- **改写缓存不再长期持有明文凭据**：缓存值改为结构化改写计划——无敏感键时缓存完整改写串，含敏感键时只保存非敏感键值对与敏感键名，创建连接时从调用方本次传入的原始连接串提取凭据；日志去重键复用完整键，日志只输出字段名与非敏感值。
+- **连接字段改写在缓存命中后保持保真**：MySQL/PostgreSQL 改写计划以驱动解析结果为真源，保留引号、空白、转义、别名与重复键等边界输入；简单敏感值从本次输入回填无凭据模板快路径。原实现等号后带空格再跟带分隔符的引号值会在缓存命中后变值。
+- **SQLite `PRAGMA optimize` 五态状态机**：句柄初始化与库级优化调度分离为 `Pending`/`InProgress`/`Succeeded`/`RetryableFailure`/`PermanentSkip` 五态，BUSY/LOCKED 指数退避后重试、READONLY 永久跳过、并发首开互斥、取消与未分类异常释放执行权并原样传播；暴露执行与失败计数。原实现失败后可能停留在执行中状态且干净句柄不再检查退避。
+- **SQLite 连接判死不再只依赖英文消息**：以 `SqliteException` 连接级错误码（10/11/14/21/26）与 `ObjectDisposedException` 为主判据，`InvalidOperationException` 消息文本仅作兼容回退并计数。
+- **会话池配置档案生命周期**：`DataSessionPool` 持有池专属配置副本与独立改写计划缓存（弱表绑定 `DbOptions`），`with` 产生的新配置不复用旧档案，会话内 `WithTimeout`/`WithRetry` 延续同连接配置档案。
+- **并行读逻辑操作只占一次名额**：`ForParallelReads` 已有 7 个持有中的流式读时，普通查询与第 8 个流式读均可成功，第 9 个并发逻辑操作抛 `InvalidOperationException`，取消与回调异常不泄漏名额。原实现普通查询因重复占用名额被提前拒绝。
+- **判死连接在事务与批入口前重建**：连接被判死后，下一次事务开始、批执行与查询管道执行前按需重建主连接，活动事务不换连接，提交结果未知不自动重放。原实现标量入口可恢复而事务入口继续抛 `ObjectDisposedException`。
+- **查询结果按名映射逐 reader 首行解析**：编译查询与按名映射入口改为每个结果集在首行惰性解析列映射，空结果集不解析，同一 `Compile` 计划换列序后重新解析，不再沿用旧列序导致字段静默交换。
+- **参数类型提示不污染后续复用**：参数绑定的提示来源（`HasExplicitHint`）纳入命令复用判定，带 `SqlParam.WithDbType`/`WithProviderType` 提示的绑定使用独立命令槽，普通与提示双向切换的实际绑定与新建命令一致。原实现提示会留在复用命令里影响后续普通查询。
+- **SQLite 实体迁移互斥检查移入写事务**：`MigrateAsync` 的版本表存在性判定移入承载实体 DDL 的同一 `BEGIN IMMEDIATE` 写事务，并发版本化迁移与实体迁移不再绕过互斥；另两方言继续使用迁移锁。
+- **列定义拆分保留默认值分隔符**：`SchemaScriptGenerator` 解析既有列定义时识别单引号字符串及其双写转义，保留默认表达式中的逗号与括号（如 `DEFAULT 'a,b'`）。脚本执行后默认值正确且二次生成幂等，原实现会截断带分隔符的默认值。
+
+### 性能
+
+- **原生 SQL 集合展开减少分配**：`SqlIn.Values` 等集合展开先按实参数量与数组长度预扫、再一次性定宽分配；仓库外 Release 探针实测 `FormatCommandSql` n=999 分配 159,888→14,008 B（−91.2%）、`ScalarAsync<int>` n=999 344,093→222,182 B（−35.4%），超限拒绝路径恒定 1,144 B（非正式性能批，仅作量级记录）。
+- **按名映射首行解析降低分配**：按名解析成功路径不再创建缺失/重名错误列表与逐列 `StringBuilder`，宽列集改用按实体列名列表缓存的索引；探针实测 128 列解析 14,960→536 B（−96.4%），同序与逆序一致（非正式性能批）。
+- **含敏感字段建连减少重复解析**：连接改写计划缓存不含凭据的最终串模板，简单敏感值从本次输入回填；探针实测 MySQL 含敏感字段建连 3,400→648 B（−80.9%）、PostgreSQL 8,384→736 B（−91.2%），无敏感字段路径不变（非正式性能批）。
+
+### 内部
+
+- **源码门禁输入边界**：`scripts/tech-debt-scan.cs` 及源码门禁默认只读取 `git ls-files` 已纳管集合（`--ci`/`--tracked` 默认、`--working-tree` 人工模式），未跟踪 vendored 源码/临时探针不再改变门禁结果。〔内部〕
+- **形状缓存完整性防线**：`ShapeFieldsCompletenessTests`（12 字段属性清单 + 同桶逐字段变异）；V17d 新增 `tech-debt#2`/`tech-debt#2-untracked` 探针。〔内部〕
+- **性能门禁与测量工具**：PerfHub 三臂 `DeleteWhere` 统一为软删语义并增加写效果预检；`PerfResultEnvelope` 增加矩阵版本/运行编号/状态，正式批次过滤由 `PerfResultMatrix` 统一供索引与报告；`PerfCli compare` 与 A/B 报告强制唯一实验与逐轮配对；D16c 只读取已纳管完整批次。〔内部〕
+- **实施报告与基线**：`docs/PalORM-全新全量审计与极致性能优化方案-实施报告-2026-12-21.md`、`docs/perf/基线报告-2026-12-21.md`、`docs/PalORM-全局复审与极致性能优化方案-实施报告-2026-12-23.md`。〔内部〕
+
+### 文档与门禁
+
+- **SemVer 与发布口径**：本版按 MINOR 发布，新增 API 与默认关闭选项为主，同版行为变更见「破坏性/行为变更」段；无破坏性 API 移除、不登记 SemVer 例外，发版前 `PackageValidationBaselineVersion` 保持 7.8.0。
+- **诊断与基线同步**：诊断计数 58 条（53 分析器 + 5 生成器，新增 `PALORM067`）；公共 API 基线、内部契约名单、测试计数与文档同步。
+
+## [7.8.0] - 2026-12-17
+
+移除熔断与查询结果缓存（破坏性 API 移除，MINOR→MAJOR 例外登记），新增迁移工具链与事务结果双分支。
+
+### 破坏性/行为变更
+
+- **移除熔断**：删除 `DbOptions.CircuitBreakerThreshold` / `CircuitBreakerResetAfter` / `CircuitBreakerScope`、`DataSession.WithCircuitBreaker`、`CircuitBreakerOpenException`、`PALORM_CIRCUIT_BREAKER_THRESHOLD` 环境变量与三个预设的熔断赋值；`ResilienceExecutor` 保留重试/退避/超时/总预算与瞬时判定，不再有快速失败异常。迁移：删除上述配置与调用；需要熔断时在应用层使用 Polly。ADR-AA。
+- **移除查询结果缓存**：删除 `DbOptions.QueryCache`、`IQueryCache`、`BoundedQueryCache`、`QueryBuilder<T>.WithCache`、`DataSession.EvictQueryCache` 与 4 个 `palorm.cache.*` 指标（requests/evictions/entries/estimated_size）。迁移：在应用层使用 `IMemoryCache` / Redis，由业务掌握写后失效。ADR-AA。
+- **SemVer 例外**：上述 API 移除按 SemVer 属 MAJOR；7.8.0 按 MINOR 发布，在 `bench/baselines/semver-exceptions.json` 登记例外（先例 7.2.0、7.7.0）；`src/PalORM.Core/CompatibilitySuppressions.xml` 为 Package Validation 抑制记录（发版后删除并推进基线）。详见 [升级指南](docs/升级指南.md) 7.8.0 节与 [ADR-AA](docs/adr/ADR-AA-移除熔断与查询结果缓存.md)。
+- **`Where`/`Having` 条件禁止关键字前缀**：条件本体以 `AND`/`OR`/`WHERE`/`HAVING` 开头时构建期抛 `ArgumentException`。此前会生成 `(AND x)` 类无效 SQL；去掉前缀即可，OR 组合改用 `OrWhere`，内部出现的关键字不受影响。
+- **`IgnoreFilters()` 仅影响之后创建的 builder**：已创建 builder 保持 `From<T>()` 时的过滤快照，之后调用 `IgnoreFilters()` 再执行旧 builder 抛 `InvalidOperationException`。原实现静默带回软删/跨租户行；升级动作是把 `IgnoreFilters()` 移到 `From<T>()` 之前或重建 builder。
+- **列序校验覆盖编译查询与查询管道**：`ValidateQueryColumnOrder`（默认开）现在也校验 `Compile` 计划、`QueryPipeline` 与多结果集的后续结果集。使用别名列或自定义 SQL 换序的调用方修正列序，或显式设 `ValidateQueryColumnOrder = false`。
+- **管道拒绝 `Take`/`Skip`/`Lock` 构建器**：`QueryPipeline` 入队含 `Take`/`Skip`/`Lock` 的构建器会在执行前抛 `NotSupportedException`。单行断言 `SingleAsync`/`SingleOrDefaultAsync` 改为按 `min(Take, 2)` 上界读取（`Take(1).SingleAsync` 不再误报多行）；移除管道内无定义的分页/锁修饰符。
+- **枚举与转换器列成员查询按存储值执行**：`WhereIn`/`WhereNotIn`/`Set`/键集分页等成员查询对 `StoreAs` 枚举与 `[Converter]` 列改用存储值转换。原实现按 CLR 值比较导致漏查或错查；字符串存储枚举的 `Max`/`Min` 执行前拒绝。
+- **`WithTransactionRetry` 不重放已确认提交**：提交确认后的本地回填异常打 `PalORM.CommittedWithPostCommitFailure` 标记并原样抛出，不再当瞬时错误重放整笔事务。回调含外部副作用时不再有重复执行风险；调用方按该标记判定已提交。
+- **自增整数主键越界抛 `OverflowException`**：自增主键超出 `int`/`long` 可表示范围时显式抛 `OverflowException`，不再回填负数。内存实体保持默认值；事务内整笔回滚，自动提交形态库内行已写入需按异常处置。
+
+### 新功能
+
+- **迁移工具链（M1）**：`MigrationRunner` 基于 `[SqlFile("Migrations/…")]` 编译期嵌入脚本（`0001_init.sql` / `0001_init.down.sql`）与 `__PalORM_Migrations` 版本表提供可逆版本执行（up 升序、down 倒序、全程迁移锁、checksum 编译期固化并运行期比对）；`SchemaScriptGenerator` 产出建表/加列/加索引/加唯一约束四类 DDL 文本（只产出不执行）；检测到版本表时 `MigrateAsync` 抛明确异常（两套机制不混用）。
+- **事务结果双分支（M2）**：`WithTransactionResult<T>` 返回 `TransactionResult<T>`（`Value` / `Outcome` / `Error`），`TransactionOutcome` 四态 `Committed` / `CallbackFailed` / `CommitFailed` / `RolledBack`。`RolledBack` 覆盖回调或提交失败后回滚也失败的未知状态（`Error` 为回滚失败包装、原失败异常在 `InnerException`）；既有 `WithTransaction` 行为不变。
+- **键集分页新增完整排序键重载**：新增 `ToPageAsync(orderBy, tieBreaker, cursor)` 与 `ToKeysetPageAsync` 双键重载，以及只续页不查总数的 `ToKeysetPageAsync`。非唯一排序列由主键 tie-breaker 构成稳定全序（防同值组切开漏行）；双键重载拒绝可空排序列与非主键 tie-breaker，`ToKeysetPageAsync` 用 `pageSize+1` 判 `HasMore`。
+
+### 变更要点
+
+- **保留内部缓存**：`SqlShapeCache`、`ParameterNameCache`、`CapabilityProbeCache`、`DataSessionCache`、`EntityInfoCache` 是内部性能机制，不随查询结果缓存移除。
+- **弹性回归锁定**：瞬时错误按 `MaxRetries + 1` 次执行、非瞬时错误直接抛出、`Production()` 预设不再含熔断字段。
+- **文档与门禁**：公共 API 基线与分片重录、`internal-contract-types.txt` 与 `PublicApiConventionTests` 同步、`doc-consistency-check` 全绿；诊断条数不变（57）。
+- **事务回滚还原乐观锁版本号**：回滚后恢复实体内存中的 `[ConcurrencyCheck]` 版本为进入事务前的值，重试不再误报版本冲突（T3）。提交后清空版本日志。
+- **嵌套事务拒绝不再关闭外层延迟回填**：外层事务中嵌套 `WithTransaction` 被拒后，外层新增实体的自增 ID 仍在提交后回填（T1）。
+- **旧事务子任务不能跨事务使用会话**：两次事务不再共享异步流身份，旧事务派生的任务在新事务进行中或结束后使用会话抛 `InvalidOperationException`（T2）。
+- **读取命令完成通知唯一终态**：`ICommandInterceptor` 的 `OnExecuted`/`OnFailed` 互斥且只触发一次，覆盖 `GridReader` 与提前停止的流式枚举器（R2）。
+- **多次 `Having` 条件按整体加括号**：`Having(A OR B).Having(B)` 生成 `HAVING (A OR B) AND (B)`，修复 `OR`/`AND` 优先级导致的不符合条件行（Q2）。
+- **重复键多键读取结果稳定**：`GetByKeyManyAsync` 多批读取按数据库返回的实际主键去重并保序，20000/20001 批边界结果一致（K1）。
+- **字符串主键批量诊断按数据库相等规则**：批量诊断 SQL 改为按输入位置 `UNION ALL` 由数据库比较，`COLLATE NOCASE` 等规则下 `VersionMismatch` 定位正确（K2）。
+- **MySQL 多行默认键回填按可证明条件选择**：`BulkMerge` 仅在 `auto_increment_increment=1` 且表无触发器时批量推算自增 ID，否则逐行回读真实值（D1）。
+- **批量合并重复键语义文档按方言对齐**：API 参考按方言与语句边界说明重复主键行为（SQLite/MySQL 后写覆盖，PG 同语句报错、跨批覆盖）（D2）。
+- **SQL 形状缓存淘汰后可重新加入**：修复满员淘汰保留空桶导致后续重新填充可能卡住的缺陷（C1）；容量上界与命中零分配路径不变。
+- **列表预分配服从查询上界**：有 `Take` 时预分配容量取 `min(Take, 4096)`，无上界才用历史提示（P1）。
+- **多键读取按命中规模增长**：多批读取共用单一结果收集器并按命中规模增长预分配，空结果延迟分配（P4）。
+- **混合 `BulkMerge` 按段零复制**：批量合并混合输入改用零复制段视图，命令数不变（P3 第一步；远程按序批量发送未实施）。
+- **依赖升级**：`SQLite3MC.PCLRaw.bundle` 2.7.1→2.8.0（SQLite 引擎小版本，原生库更新）、TUnit/TUnit.Assertions 1.91.0→1.94.1（测试框架）、OpenTelemetry.Extensions.Hosting 1.21.0→1.22.0（测试依赖图）。
+- **性能门禁 L0 覆盖校验与分配三态**：〔内部〕`record-index`/`check-index` 增加 18 键完整性逐键校验与缺项/重复/无效值拦截；分配列区分未测/已测/确认零并统一窗口口径（G1/G2）。
+- **对比测试依赖改为构建期注入**：〔内部〕移除本地 BenchmarkDotNet fork，对比库改由 MSBuild 构建期从 NuGet 动态注入，源码不再声明 `PackageReference`/`PackageVersion`。
+- **形状基准采样量提升与基线重录**：〔内部〕`ShapeBenchmarks` 12 项加入 `InvocationCount`（GetByKey 256 / GetAll 16 / Insert 128）消除短测噪声门禁假红，并按新口径重录 `bench/baselines/perf-baseline.json`（40 项，门禁 40/40）。
+- **性能全量批入库**：〔内部〕2026-12-17 7.8.0 开发树 PerfHub 三方言 560 项与 BDN 门禁同参集入库（结果库 213 项比对 0 失败）。
+- **EPSL v1.11 与脚本加固**：〔内部〕性能系统六查接入与 17 个门禁脚本 `stderr` 异步排空。
+
+## [7.7.0] - 2026-12-14
+
+JOIN 过滤修复堵跨租户读，连接与弹性多项行为变更，生成器契约升 4。
+
+### 破坏性/行为变更
+
+- **JOIN 默认过滤修复（安全）**：软删/租户条件改为按表限定并注入 JOIN 子句 ON；RIGHT JOIN 任一侧有默认过滤时抛 `NotSupportedException`（改用 LEFT JOIN 或显式 `IgnoreFilters()`）。依赖 JOIN SQL 文本做审计的调用方按新文本调整；单表查询与更新/删除的 SQL 文本不变；被连接的 `[SoftDelete]` 实体已删行与 `[TenantAware]` 实体跨租户行不再经 JOIN 可见，两个带过滤实体 JOIN 原报 `ambiguous column` 的现在可用，`IgnoreFilters()` 对全部参与实体生效，租户参数复用同一参数名 `@__tenant0`，往返次数不增加，条件幂等。
+- **MySQL BulkCopy 默认连接串不再自动可用**：三处语义旋钮不再默认改写，MySQL BulkCopy 默认连接串走多值 INSERT；需要 LOAD DATA 加速的显式设 `AllowLocalInfile=true`（连接串键或 `DbOptions.ConnectionStringTuning`）。`Auto Enlist`、`Allow Load Local Infile` 与 PG `Enlist` 保留驱动默认。
+- **回滚超时不再无限等待**：`RollbackPreservingAsync` 把命令超时 0/负值归一为独立默认上界 30 秒。依赖「0 = 无限回滚」的调用方显式给正的命令超时。
+- **熔断器默认作用域改为进程级**：`CircuitBreakerScope` 默认由 `Session` 改为 `Process`；需要会话隔离的显式设 `CircuitBreakerScope.Session`。跨会话按 (Provider, 连接串指纹, 阈值, 冷却) 累计失败。
+- **生成器契约升到 ApiVersion 4**：旧版生成器编译的模型程序集需用 7.7.0 生成器重新构建（模块初始化期拒绝并给出指引）。本版 `CrudBindings` 八个委托成员改非空并删两个兼容构造（B06）、UPSERT 改发射结构化切段描述（G01）、`CrudMetadata` 的 25 个委托字段收为 `Bindings` 聚合（G05）。这两个类型标 `[EditorBrowsable(Never)]`、不进公共文档、不保证兼容，本版按 MINOR 发布（例外登记见 `bench/baselines/semver-exceptions.json`）。
+
+### 变更要点
+
+- **PG 批量插入回退路径参数归一**：Binary COPY 回退多值 INSERT 时补转发参数归一，DateTime Kind 归一对该路径生效，与直连路径语义一致。C01，Binary COPY 因列类型 Unknown 回退多值 INSERT 时，`ctx.NormalizeParameters` 未从 `ExecuteAsync` 转发到批次执行器——`DateTime` 的 Kind=Unspecified 归一对该回退路径失效（Npgsql 实测拒绝写入 timestamptz）。现已转发，回退路径与直连路径的归一语义一致。
+- **PG 迁移后 ANALYZE 收敛**：只在确有新建表时执行 ANALYZE 且只分析新表与新建索引所在表，幂等重迁不再付出全库采样成本。C08，不再每次迁移后执行全库 `ANALYZE;`——只在本次确有新建表时执行，且只分析新建表与新建索引所在表；幂等重迁（零 DDL）不再付出大表采样成本。
+- **保存点走统一内核**：保存点与回滚到保存点改经执行内核，补齐判死标记、拦截器与观测，断连后会话可自愈。C09，`SavepointAsync`/`RollbackToAsync` 改经内核（判死标记、拦截器与观测），断连后会话可自愈。
+- **同名表多 schema 漂移误判**：PG 漂移检测按 search_path 取每张表首个命中 schema 的列集，不再跨 schema 合并导致误判。C07，PG 漂移检测按 `search_path` 优先取每张表首个命中 schema 的列集，不再跨 schema 合并（B11 的多 schema 覆盖保留）。
+- **池清理与重连回调吞异常**：池清理与重连回调的两处静默吞异常改为记录，配置 LoggerFactory 或 Logger 时可见。C12，两处改为记录（配置 LoggerFactory/Logger 时可见），不再完全静默。
+- **原始 SQL 片段放行换行与制表符**：片段防线统一到格式化入口，换行与制表符按合法 SQL 空白放行，NUL 与其余控制字符仍拒绝。Q03，`Raw`/`UnsafeWindowOver`/`Where`/`Having`/`With`/`AddJoin` 的片段防线统一到格式化入口，换行、回车与制表符作为合法 SQL 空白放行（多行片段可用）；NUL、其余 C0、DEL 与 C1 仍拒绝（驱动 C 层截断/定界向量）。
+- **后置拦截器异常归位**：OnAfter 抛异常时观测记 interceptor_after_error 而非 success，异常照常传播且不触发 OnError。Q10，`IQueryInterceptor.OnAfter` 抛异常时观测记 `interceptor_after_error` 而非 `success`（原实现 outcome 已置 success，异常绕过 catch-when 过滤器，观测误记成功且 OnError 不触发）；异常照常传播，不触发 OnError。
+- **能力探测统一底座**：引擎能力探测改由统一入口按连接串指纹键控，失败进 10 秒负窗口并计入失败指标。C10，json_each 与 JSON_TABLE 引擎探测改由 `CapabilityProbes` 统一入口——能力位按**连接串指纹**键控（同一进程连不同 SQLite 文件 / MySQL 服务器不再共享结论），连接级失败进 10s 负窗口（窗口内降级、到期重试），失败计入 `palorm.capability.probe_failures` 指标；探测函数为静态、只捕获值参数，静态槽不再持有会话实例。
+- **读阶段失败的收尾与判死**：列表、流式、编译计划、查询管道与批量回填在物化期抛异常时补齐 OnFailed、观测 error 与判死标记。Q01a/Q01b/Q01c，builder 的列表、首行、流式入口，`CompiledQuery`，`QueryPipeline`（含 PG/MySQL 真批路径）与批量回填（`BulkInsertReturningAsync` / `BulkMerge` 默认键段）在物化（含逐行读取）阶段抛异常时，`ICommandInterceptor.OnFailed` 现在会被调用、命令观测 Activity 以 `error` 结束、连接类故障置判死标记——原实现把异常直接抛给调用方，三个收尾全部落空（全仓 `Completion.Fail` 此前只有存储过程一处调用）。流式入口的用户回调异常保持既有语义：命令按成功收尾（`Rows` = 完成回调的行数），失败由查询拦截器 `OnError` 通知。
+- **`WHERE` 过滤值脱敏**：敏感列掩码登记下沉到参数绑定，WhereIn 与 keyset 续页比较在审计日志中不再输出明文过滤值。Q02，敏感列掩码登记下沉到参数绑定构造——`WhereIn`/`WhereNotIn`（占位符与 PG 数组两种形态）与 keyset 分页的续页比较此前不登记 `[SensitiveData]` 列掩码，命令审计在 `logParameters: true` 下会输出明文的过滤值。现与 `Set` 走同一登记点（写时复制的分叉隔离语义不变）。
+- **读入口超时归一**：PG 读查询超时也做驱动异常解包并标记基础设施超时，D4 解包收敛到单一实现点。Q04，直通配置（`MaxRetries=0` 且 `CircuitBreakerThreshold=0`）下 PG 读查询超时原样抛出 `NpgsqlException`——调用方按 `TimeoutException` 捕获与熔断判定（`PalORM.InfrastructureTimeout`）全部落空；超时窗口原只对 MySQL 启用。现在设置命令超时时 PG 读入口也做驱动异常解包（SQLite 保持零开销、MySQL 的耗时判定行为不变）；D4 解包收敛到 `UnwrapDriverTimeout` 单一实现点，会话标量直调路径的解包补上此前缺失的 `PalORM.InfrastructureTimeout` 标记。
+- **SQL 缓存满员改 LRU**：两个进程级 SQL 缓存满员后由永久拒写改为近似 LRU 淘汰，命中路径零分配与新形状逐次重建问题一并解决。Q05，两个进程级 SQL 缓存（`SqlShapeCache` 与 `FormattableSqlFormatter`）满员后由「永久拒写」改为近似 LRU 淘汰——命中路径记录访问时间（一次 Volatile 写，无锁无分配），满员时新形状淘汰最久未访问条目后入缓存。原实现一旦填满，此后所有新形状（动态 `Tag`/`Raw` 值等）逐次重建且 `palorm.cache.*.rejections` 单调增长，缓存退化为只服务最早插入的一批形状。容量上界与「命中路径零分配」纪律不变。
+- **批分页接入拦截器与观测**：PG 单往返分页与 MySQL 事务内分页不再因拦截器、观测或预编译回退经典路径，单次分页一次往返。Q06，PG 单往返分页与 MySQL 事务内批分页的门禁不再因注册拦截器、开启 `WithTracing`/`WithMetrics` 或 `AsPrepared` 而回退经典路径——原实现这些场景下单次分页两次往返。查询拦截器的 `OnBefore`/`OnAfter`（行数 = 页行数）/`OnError` 与命令级事件、批级观测在批路径内补齐；批读阶段失败同样触发 `OnFailed` 与判死。门禁保留方言、外部事务与隔离级别（快照一致性）条件。
+- **聚合接入弹性编排**：聚合与列表入口共用重试编排，瞬时故障不再立即失败；事务内聚合保持直通不重试。Q07，builder 聚合（`Count`/`Any`/`Sum`/`Max`/`Min`/`Avg`）与列表入口共用重试编排——原实现直接执行一次，配置了 `MaxRetries` 时瞬时故障（SQLITE_BUSY/LOCKED、连接抖动）仍立即失败。事务内聚合仍直通不重试（事务不可重放）。
+- **连接串指纹缓存到会话**：连接串指纹在建会话与重建连接时计算一次，会话内多次查询不再重复 FNV-1a。Q11，`From<T>()` 构造不再每次对连接串做 FNV-1a 计算缓存作用域键——会话建立与重建连接时算一次（重建后刷新），无会话的 builder 直连形态保持现算。会话内 N 次查询的指纹计算从 N 次降为 1 次。
+- **`QueryMultiple` 走执行内核**：多结果集读取由会话内核打开 reader，命令拦截、观测与判死生效，释放时回填累计行数或失败收尾。Q12，`GridReader` 的 reader 由会话内核打开——命令级 `OnExecuting`、观测与判死在查询时触发，不再直读裸 reader；`GridReader` 持有收尾对象，释放时回填多结果集累计行数（`OnExecuted`）或失败收尾（`OnFailed`）。观测（Activity/指标）在租约获取之后创建——租约获取失败时不再产生悬挂的 Activity。查询级拦截器契约不变（流式多结果集不接 `IQueryInterceptor`）。
+- **聚合与写入 builder 投影**：聚合与写入入口在同步段把 builder 投影为执行状态，async 段不再按值持有整个构建器，拷贝与状态机体积下降。Q08，`ExecuteAggregateScalarAsync` 与 `ExecuteWriteCoreAsync` 在同步段把 builder 投影为执行状态（聚合复用 `QueryExecutionState<T>`，写入用专属状态包），async 段不再按值持有整个 `QueryBuilder<T>` 值——状态机体积与每调用拷贝随之下降。连接获取、复用槽、参数绑定、观测与判空语义逐位保持；分配面经同夹具单变量 A/B 与 M06 批次核对，六项（Count/Any/TenantCount/TenantCountWhere/Update/PooledUpdate）× 三方言 Δ 在 ±0.5% 内。
+- **连接串调优旋钮显式化**：新增 ConnectionStringTuning 以 14 个可空属性覆盖连接串改写策略，首次建连打印实际生效清单。S01，新增 `DbOptions.ConnectionStringTuning`，以 14 个可空属性列出两个 Provider 改写函数涉及的全部旋钮（池参数、预编译、缓冲、取消超时、环境事务、连接复位、LOAD DATA、服务端重定向）。三态语义：属性为 `null` 时按推荐策略改写（连接串显式键优先），非 `null` 时用户显式值覆盖策略与连接串内嵌值；首次建连时经 `LoggerFactory` 打印一次实际生效的改写清单（按连接串指纹去重）。`ConnectionStringFingerprint` 注释补明文边界：改写缓存的值仍是含凭据的连接串，明文常驻量由缓存上限（256 条）约束，指纹化不能消除该边界。
+- **LOAD DATA 权限保持显式**：MySqlBulkCopy 没有按操作的本地文件开关，策略定为默认多值插入、需要加速时显式开启。S03，`MySqlBulkCopy` 无按操作的本地文件开关（`AllowLocalInfile` 只在建连接时生效），"按操作启用"需临时连接并放弃事务绑定，不采纳。策略确定：默认连接串走多值 INSERT，需要 LOAD DATA 加速时显式开启；驱动 API 面由 `BulkCopyApiSurfaceTests` 机械锁定（未来新增开关即红，届时改为按操作启用），默认连接串的多值回退由 MySQL 真库用例验证。〔内部〕
+- **原始 SQL 标脏精确化**：原始 SQL 按首关键字分类，只读语句不再置连接脏标记，池化租出少付一次复位往返。S04，`QueryAsync`/`QueryStructsAsync`/`ScalarAsync`/`ExecuteAsync`/`QueryMultipleAsync`/`CompiledQuery`/`QueryPipeline` 的原始 SQL 入口按语句首关键字分类（`RawSqlClassifier`）：明确只读的语句（`SELECT`/`VALUES`/`SHOW`/`EXPLAIN`/只读 `WITH` 且无多语句）不再置连接态脏标记，写入、DDL、会话命令（`SET`/`PRAGMA` 等）、多语句与无法判定一律置脏（保守面）。效果：只读原始 SQL 不再让下一次池化租出多付一次复位往返。对抗面覆盖注释前缀、CTE 主语句判定与多语句，编译计划在构造期分类一次。
+- **PG 池化复位补临时对象**：复位命令补齐临时对象、监听订阅与会话级 advisory 锁，三类状态不再随池化连接泄漏给下一租客。S05，复位命令在 `RESET ALL; RESET ROLE` 之外补 `DISCARD TEMP`（临时表与临时对象）、`UNLISTEN *`（LISTEN 订阅）与 `pg_advisory_unlock_all()`（会话级 advisory lock）——原实现只清 GUC 与角色，这三类状态随池化连接泄漏给下一个租客。PG 真库用例锁定复位前后的临时表、锁、订阅三项对比。
+- **MySQL 释放清池的范围说明**：驱动无单连接丢弃入口，非池化脏会话只能整池清理；改为仅关闭会把脏态带进驱动池。S06，驱动没有「丢弃单物理连接」的公开入口（只有 `ClearPool` 整池与 `Close`/`Dispose` 归还池并复用），非池化脏会话释放只能整池清理。毒化半径=同连接串的池化连接，且只在非池化脏会话释放时发生；改为仅 `Close` 会把脏态（会话变量、`sql_mode`、临时表）带进驱动池并被下一逻辑会话继承。按方案 §7.6 的前提机制降级为保留整池清理加文档声明；驱动 API 面由 `BulkCopyApiSurfaceTests` 机械锁定（未来新增单连接丢弃 API 时用例变红，届时收窄）。〔内部〕
+- **PG 迁移锁事务级化**：事务内迁移改用事务级 advisory 锁，锁随提交或回滚自动释放，回滚后 pg_locks 无残留。S07，调用方事务内迁移时锁改用 `pg_try_advisory_xact_lock`——锁随事务提交/回滚自动释放；原实现用会话级锁，事务回滚后锁仍留在池化连接上（直到 lease 释放或连接断开）。无事务路径与会话级语义不变，MySQL 的 `GET_LOCK` 不受影响；lease 只对会话级锁显式释放。PG 真库用例锁定「事务内迁移 → 回滚 → `pg_locks` 无 advisory 行」，既有迁移锁并发用例 17/17 通过。
+- **连接判死与瞬时错误分离**：判死改为驱动错误码优先，序列化失败与锁等待超时不再被误判为连接故障触发重建。S08，PG/MySQL 的 `IsConnectionFailure` 去掉首条 `DbException { IsTransient: true }`——驱动瞬态（PG 序列化失败 40001、MySQL 锁等待超时 1205/1213）不再被判成连接故障而触发不必要的连接重建。判死改为驱动错误码优先（PG 的 08xx/57P0x、MySQL 的 1053/2006/2013/2055），消息子串仅作无错误码形态的末位兜底；SQLite 无错误码面，消息判定保留。断连自愈由既有用例覆盖（Core 1280/1280、PG 断连 3/3）。
+- **SQLite 迁移写锁语义显式化**：迁移事务显式要求 Serializable，驱动映射为立即取写锁，配合 busy_timeout 串行化并发迁移。S11，SQLite 没有迁移锁原语（`SupportsMigrationLock=false`），多进程/多连接并发迁移同一文件由 SQLite 写锁串行化。迁移事务现显式要求 `IsolationLevel.Serializable`——Microsoft.Data.Sqlite 对非 deferred 事务（`deferred` 缺省 false）把 Serializable 映射 `BEGIN IMMEDIATE`，事务开始即取写锁；配合连接初始化已有的 `busy_timeout=5000`，后到者在引擎内等待首个迁移提交，而不是在首条 DDL 才从读事务升级写锁（deferred 升级失败需整事务重试）。新增两会话并发迁移同一文件库的回归用例：两个迁移均成功，第三个会话立即迁移并写入验证无残留锁。
+- **PG 数组形态 `byte` 列类型错配**：UNNEST 数组形态把 byte 元素拓宽为 short 按 SMALLINT 绑定，修复驱动 bytea 句柄覆盖导致的 42883 失败。G02，`BulkUpdate`/`BulkMerge` 的 UNNEST 数组形态对 `byte` 列把 CLR `byte[]` 直接交给驱动——Npgsql 对 `byte[]` 有 bytea 专用句柄，会覆盖显式设置的 `NpgsqlDbType.Array | Smallint`，真库报 `function pg_catalog.unnest(bytea) does not exist`（42883），整条批量写失败（缺陷 18）。数组参数创建现把 `byte` 元素数组拓宽为 `short` 元素数组（可空 `byte?[]` 同步拓宽为 `short?[]`），按 SMALLINT 线类型绑定（PG 的 `byte` 列 DDL 本就是 SMALLINT）；单值参数路径不变。新增 PG 真库用例（`byte`、`byte?`、`byte[]` 同表，批量插入后批量更新并读回），移除拓宽后该用例复现 42883。
+- **软删/租户列名进模型**：生成器把软删与租户列名发射进注册表，默认过滤、软删更新、批量与 UPSERT 守卫全部消费注册表列名。G04，生成器把软删列名与租户列名发射进注册表（`RegistryFragment.SoftDeleteColumns`/`TenantColumns`），运行时的默认过滤、软删 UPDATE、恢复、批量删除/更新、UPSERT 守卫与 JOIN 过滤全部改为消费注册表列名（`PalORM_Runtime.SoftDeleteColumnOrDefault`/`TenantColumnOrDefault`）；Core 内 `"deleted_at"`/`"tenant_id"` 硬编码清零（仅保留两处约定名回退，供注册表缺键的旧片段与手工夹具）。过滤片段缓存键并入列名，避免不同实体列名互相串用。
+- **枚举列 StoreAs 提示**：新增 PALORM066 对未声明存储形态的枚举列给 Info 提示，默认行为不变，诊断总数 57。G06，新增 PALORM066（Info 级）：枚举列（含可空枚举）未声明 `[Column(StoreAs = ...)]` 时提示显式声明存储形态（默认按字符串存储并在读写时做名称解析）；默认行为不变，Info 级不阻断既有实体构建。诊断总数 57（52 分析器 + 5 生成器），README 中英文与 API 参考同步。
+- **读路径直通改按熔断闭合**：直通判定从尚无执行器改为熔断器闭合，四个读入口合并为单点编排，进程级熔断与总预算仍强制经执行器。B05，`DirectFirstReadAllowed` 从「尚无执行器（`_resilience is null`）」改为「熔断器闭合」——原判定使执行器一经创建（首次瞬时失败或任一弹性读触发）即永久失去零开销直路；会话级熔断闭合时继续走首发直路，进程级熔断与总预算仍强制经执行器（必须先查共享开闸状态）。新增锁定用例并做反向验证（恢复旧判定即红）。GetByKey / GetAll / GetByKeyMany（对象与类型化两族）/ 聚合标量四处同构编排进一步合为泛型 `ExecuteReadWithResilienceAsync` 单点（静态 lambda + 值元组状态，零闭包）；聚合标量的直调超时解包经 `unwrapTimeout` 注入，行为逐位不变。六个 `TryAcquire*Command` 的同构晋升尾部（计数→阈值→新建绑定→发布→淘汰释放→needsPrepare）再合为 `PromoteReusableCrudCommand` + `ReusablePromotionContext` 单点（净减约 164 行），各入口门禁与 Acquire 快路径不变；槽位互换回归断言改为对账各入口传参与公共体的 `context.Slot.Clear()`。
+- **MySQL 默认键段合并集合化**：默认键段改走一条多值插入加 LAST_INSERT_ID 推算回填，每批两次往返与行数无关。B03，`BulkMerge` 的默认键段在 MySQL 上不再逐行 `SaveCoreAsync`（往返次数随行数线性增长）——自增主键实体改走一条多值 INSERT + `SELECT LAST_INSERT_ID()` 推算回填，每批两次往返、与行数无关。前提是单列无转换器主键；MySQL 对行数已知的 simple insert 保证块内连续分配（含 `innodb_autoinc_lock_mode=2`），首 ID 加行序的推算成立；回填经 TX-004 延迟回放，与 RETURNING 方言同语义。
+- **MySQL 自增 UPSERT 去空结果集**：生成器不再追加空结果集查询，运行时改非查询执行，每行少一次往返，回填语义不变。B04，生成器不再在 ODKU 语句后追加 `; SELECT LAST_INSERT_ID()`——非默认键 UPSERT 的实体键由入参确定、消费端不回填（租户护栏假分支下该值是这个会话的上一个自增值，不能作为实体键）；运行时改为 `ExecuteNonQuery` 执行，每行少一个空结果集。`LAST_INSERT_ID(pk)` 赋值项保留（更新已有行时 ODKU 语义不变），自增主键回填用例不变。
+- **单语句批量删除跳过事务**：单批删除只有一条语句，不再自开事务，往返从 3 降到 1，存在活动事务时仍复用。B02b，键集不超过一批的批量删除只有一条 DML，语句级原子性已足够，`BulkDeleteAsync` 不再自开 BEGIN/COMMIT（往返从 3 降到 1）；存在活动事务时仍复用调用方事务，多批形态保持原事务语义（全有或全无）。新增「单批删除零 BEGIN」用例锁定。〔内部〕
+- **事务收尾状态机合一**：四份提交与回滚标志组合收敛为单一状态机，必须为引用类型，否则 async 实例方法写回丢失。B02a，`WithTransaction`、`RunInTransactionScopeAsync`、`RunInOwnedTransactionAsync` 与 PG/MySQL 批量写路径的五份「提交尝试 / 提交成功 / 是否回滚」标志组合收敛为 `TransactionCompletionState`（提交、回滚、`ShouldRollback`、`RollbackSucceeded` 单点）；Provider 两处内联裁决改经 `BulkOperationFramework.ShouldRollbackAfterFailure`。语义逐位不变：服务端返回错误的 COMMIT 跳过回滚、连接类失败照常回滚、回滚不受调用方取消影响。状态机必须是引用类型——`CommitAsync`/`RollbackAsync` 是 async 实例方法，struct 上 `this` 会被复制进状态机，标志位写不回调用方变量（实测表现为「本应跳过的回滚仍被发起」且 COMMIT 超时后的回填重放被丢弃，PG 提交失败用例转红）。〔内部〕
+- **批量删除键集执行骨架合一**：六份批循环合并为单一执行体，命令与参数循环外建一次，批间只写值以维持不变量。B01a/B01b，对象键与类型化键两条路径的数组（PG `ANY`）、json_each（SQLite）、JSON_TABLE（MySQL）六份批循环合并为 `ExecuteSingleParameterDeleteBatchesAsync` 单一执行体——命令与参数对象在循环外建一次、批间只写 `Value` 的 R-UNNESTB 纪律由单点保证（不 Clear、不换参数实例，避免 auto-prepare 缓存旧对象导致后续批静默重发前一批键）。IN 占位符形态因参数集合复用与末批短语句语义不同保留独立实现。行为与批宽不变，三方言删除用例全绿。〔内部〕
+- **编译期诊断收紧**：新增 PALORM065 提示唯一索引冲突的方言差异，020/012/051 三条扩面到跨实体重名、补偿令牌与精度。C02/C04/C05/C06，新增 PALORM065（`SaveAsync` 对带非主键唯一索引的实体：MySQL 按任意唯一键冲突更新、PG/SQLite 抛唯一约束异常，Warning，总数 56 = 51 分析器 + 5 生成器）；PALORM020 扩面到跨实体索引重名（PG/SQLite 索引名 schema 级唯一，后建索引会被静默跳过）；PALORM012 扩面到 `[Computed]` 令牌与 `[Converter]` 映射到非数值 provider 类型的令牌；PALORM051 在只给 `Scale` 时与默认精度 18 比较（拒绝 `DECIMAL(18,20)` 形态）。
+- **智能体文本审计与 D21 门禁**：AGENTS.md 压缩到 4279 字节，新增 D21 对体量、版本、诊断条数与引用路径机械对账，修三处滞后声明。AGENTS.md 由 9432 压到 4279 字节，删除与 `.ai/README.md`、`docs/性能基准规范.md`、`TableGen.cs`、pre-commit 重复的段落，保留项目事实、启动命令与不可约简的跑测纪律；`doc-consistency-check.cs` 新增 D21，对 AGENTS.md 体量（≤6144 字节）、版本/TFM/诊断条数、引用路径、D 编号范围声明做机械对账，内嵌四类坏输入自检；同步 `scripts/README.md`、`docs/编码规范.md`、`.ai/README.md` 三处滞后的 D 范围声明，并修正 `TableGen.cs` 与 `docs/性能报告模板.md` 的「色标六档」文案（实际七项）。〔内部〕
+
 ## [7.6.0] - 2026-12-11
 
 迁移锁：`MigrateAsync` 在 DDL 执行期间持有数据库级命名锁，多实例/多测试并发迁移由串行化取代竞态兜底。

@@ -4,6 +4,10 @@
 // 假绿事故的根源直接不存在了，B 族防线失明根因退役）；检查 3 原 bash 引号 bug（'|| true'
 // 被包进 grep -v 模式）按意图修正；检查 13 原对照 scripts/secret-guard.sh 已 C# 化且
 // 钩子机制已改 core.hooksPath=.githooks，按现形态检查。
+// F-03（2026-12-20 全量审计）：输入边界收敛到已纳管文件集合——
+//   默认 / --tracked / --ci：只读取 `git ls-files` 的已跟踪文件（未跟踪 vendored 源码/临时探针
+//   不再污染门禁结果；CI 与干净检出本地一致）；--ci 额外打印文件集合统计与已排除的未跟踪数。
+//   --working-tree：显式的人工排查模式，物理目录枚举（含未跟踪文件，旧行为）。
 // 契约：0=全过；1=有 FAIL；stdout 与 .sh 版对拍兼容。
 using System.Diagnostics;
 using System.Text;
@@ -13,20 +17,29 @@ Console.OutputEncoding = new UTF8Encoding(false);
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" });
 
 Environment.CurrentDirectory = FindRepoRoot();
-var CI = args.Length > 0 && args[0] == "--ci";
+var CI = args.Contains("--ci", StringComparer.Ordinal);
+var useWorkingTree = args.Contains("--working-tree", StringComparer.Ordinal);
 var passCount = 0; var failCount = 0; var skipCount = 0;
+string[]? trackedFilesCache = null;
 
 Console.WriteLine("═══════════════════════════════════════════");
 Console.WriteLine($" PalORM 技术债扫描 ({DateTime.Now:yyyy-MM-dd HH:mm})");
 Console.WriteLine("═══════════════════════════════════════════");
+if (useWorkingTree)
+{
+    Console.WriteLine(" 输入集合: working-tree 物理目录枚举（--working-tree 人工模式，含未跟踪文件）");
+}
+else
+{
+    string[] tracked = TrackedFiles();
+    string untracked = CI ? $"（未跟踪 {CountUntrackedFiles()} 个已排除）" : "";
+    Console.WriteLine($" 输入集合: tracked {tracked.Length} 个文件（git ls-files）{untracked}");
+}
 Console.WriteLine();
 
 // ─── 1. [Obsolete] 残留（WARN 级，有明确移除计划的允许）───
 // ITM-681：锚定行首——注释行（/// [Obsolete...）不算真实特性（B13 同型）
-// 2026-10-18 审计：补 vendored 排除（与检查 2 对齐）——此处原先扫 bench/ 全树，命中的
-// 3 处全是 bench/BenchmarkDotNet/ 上游 fork 自带的 BDN 代码，本仓无从处置，属纯噪音
-// 假阳性（ci.slnf 已把该子树登记为豁免）。
-var obsolete = GrepLines(Rx(@"^\s*\[Obsolete"), "bench/BenchmarkDotNet/", "src", "test", "tools", "bench");
+var obsolete = GrepLines(Rx(@"^\s*\[Obsolete"), null, "src", "test", "tools", "bench");
 if (obsolete.Count == 0)
 {
     Console.WriteLine("PASS  1. [Obsolete] 残留 (0 处)");
@@ -39,7 +52,7 @@ else
     passCount++;
 }
 
-Check("2. TODO/HACK/FIXME 注释", GrepLines(Rx(@"// TODO|// HACK|// FIXME|// XXX"), "bench/BenchmarkDotNet/", "src", "test", "tools", "bench"), strict: true);
+Check("2. TODO/HACK/FIXME 注释", GrepLines(Rx(@"// TODO|// HACK|// FIXME|// XXX"), null, "src", "test", "tools", "bench"), strict: true);
 Check("3. Console.WriteLine 在 src/", GrepLines(Rx(@"Console\."), null, "src"), strict: true);
 Check("4. 空 catch 无注释", GrepLines(Rx(@"catch.*\{\}"), null, "src", "test"), strict: true);
 Check("5. tab 字符（应为 space）", TabFiles(), strict: true);
@@ -106,8 +119,8 @@ var baseVer = ExtractFirst(File.Exists("Directory.Build.props") ? File.ReadAllTe
 var mismatch = "";
 if (baseVer.Length == 0) mismatch += " 版本真源缺失";
 foreach (var v in DistinctVersions("src/*/*.csproj", @"<Version>([^<]+)")) if (v != baseVer) mismatch += $" csproj={v}";
-foreach (var v in DistinctVersions("README.md", """Include="PalORM\.[A-Za-z]+" Version="([0-9.]+)""")) if (v != baseVer) mismatch += $" README-安装={v}";
-foreach (var v in DistinctVersions("test/PalORM.PackageConsumer.Aot/*.csproj", """Include="PalORM\.[A-Za-z]+" Version="([0-9.]+)""")) if (v != baseVer) mismatch += $" 消费者={v}";
+foreach (var v in DistinctVersions("README.md", """Include="(?:CrestCreates\.)?PalORM\.[A-Za-z]+" Version="([^"]+)""")) if (v != baseVer) mismatch += $" README-安装={v}";
+foreach (var v in DistinctVersions("test/PalORM.PackageConsumer.Aot/*.csproj", """Include="(?:CrestCreates\.)?PalORM\.[A-Za-z]+" Version="([^"]+)""")) if (v != baseVer) mismatch += $" 消费者={v}";
 // tag 对账（2026-10-18 --ci 语义）：CI 的浅克隆/PR 合并提交上 tag 列表不含被验证提交的
 // 版本标签，恒报漂移——该维度只在本地（开发者有完整 tag 集）有意义。
 if (!CI)
@@ -225,6 +238,7 @@ else
 var scriptDir = "scripts";
 var readmePath = Path.Combine(scriptDir, "README.md");
 var unindexed = new List<string>();
+var scriptFiles = EnumerateInputFiles(scriptDir, "*.cs").ToList();
 if (!File.Exists(readmePath))
 {
     Console.WriteLine($"FAIL  15. scripts/README.md 缺失（T-DEF-7 要求脚本索引）");
@@ -233,14 +247,14 @@ if (!File.Exists(readmePath))
 else
 {
     var readme = File.ReadAllText(readmePath);
-    foreach (var f in Directory.GetFiles(scriptDir, "*.cs").OrderBy(f => f, StringComparer.Ordinal))
+    foreach (var f in scriptFiles)
     {
         var name = Path.GetFileName(f);
         if (!readme.Contains(name, StringComparison.Ordinal)) unindexed.Add(name);
     }
     if (unindexed.Count == 0)
     {
-        Console.WriteLine($"PASS  15. 脚本索引完整（{Directory.GetFiles(scriptDir, "*.cs").Length} 个脚本全部登记于 scripts/README.md）");
+        Console.WriteLine($"PASS  15. 脚本索引完整（{scriptFiles.Count} 个脚本全部登记于 scripts/README.md）");
         passCount++;
     }
     else
@@ -273,24 +287,61 @@ void Check(string name, List<string> result, bool strict)
     }
 }
 
-static System.Text.RegularExpressions.Regex Rx(string pattern)
+System.Text.RegularExpressions.Regex Rx(string pattern)
 {
     return new(pattern, RegexOptions.Compiled);
 }
 
-static List<string> GrepLines(System.Text.RegularExpressions.Regex regex, string? extraExclude, params string[] dirs)
+/// <summary>F-03：已纳管文件集合（git ls-files，已跟踪且工作树存在；正斜杠相对路径）。
+/// 所有源码门禁默认只读取本集合——未跟踪 vendored 源码/临时探针不再影响门禁结果。</summary>
+string[] TrackedFiles()
+{
+    if (trackedFilesCache is not null) return trackedFilesCache;
+    trackedFilesCache = [.. RunCapture("git", "ls-files -z")
+        .Split('\0', StringSplitOptions.RemoveEmptyEntries)
+        .Select(static p => p.Replace('\\', '/'))
+        .Where(File.Exists)
+        .OrderBy(static p => p, StringComparer.Ordinal)];
+    return trackedFilesCache;
+}
+
+int CountUntrackedFiles()
+{
+    return RunCapture("git", "ls-files --others --exclude-standard -z")
+        .Split('\0', StringSplitOptions.RemoveEmptyEntries).Length;
+}
+
+/// <summary>F-03：按扫描模式枚举输入文件——tracked 模式过滤已纳管集合，working-tree 模式
+/// 物理目录枚举（旧行为）。两者都排除 bin/obj 构建产物。</summary>
+IEnumerable<string> EnumerateInputFiles(string root, string searchPattern)
+{
+    string normalizedRoot = root.Replace('\\', '/').TrimEnd('/');
+    if (useWorkingTree)
+    {
+        if (!Directory.Exists(normalizedRoot)) return [];
+        return Directory.EnumerateFiles(normalizedRoot, searchPattern, SearchOption.AllDirectories)
+            .Select(static f => f.Replace('\\', '/'))
+            .Where(static rel => !rel.Contains("obj/") && !rel.Contains("bin/"))
+            .OrderBy(static f => f, StringComparer.Ordinal);
+    }
+    string prefix = normalizedRoot + "/";
+    string suffix = searchPattern.StartsWith('*') ? searchPattern[1..] : searchPattern;
+    return TrackedFiles()
+        .Where(f => f.StartsWith(prefix, StringComparison.Ordinal)
+            && f.EndsWith(suffix, StringComparison.Ordinal)
+            && !f.Contains("obj/") && !f.Contains("bin/"));
+}
+
+List<string> GrepLines(System.Text.RegularExpressions.Regex regex, string? extraExclude, params string[] dirs)
 {
     var hits = new List<string>();
     foreach (var dir in dirs)
     {
-        if (!Directory.Exists(dir)) continue;
-        foreach (var f in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+        foreach (var rel in EnumerateInputFiles(dir, "*.cs"))
         {
-            var rel = f.Replace('\\', '/');
-            if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
             if (extraExclude is not null && rel.Contains(extraExclude)) continue;
             var i = 0;
-            foreach (var line in File.ReadLines(f))
+            foreach (var line in File.ReadLines(rel))
             {
                 i++;
                 if (regex.IsMatch(line)) hits.Add($"{rel}:{i}:{line}");
@@ -300,25 +351,22 @@ static List<string> GrepLines(System.Text.RegularExpressions.Regex regex, string
     return hits;
 }
 
-static List<string> TabFiles()
+List<string> TabFiles()
 {
     var hits = new List<string>();
-    foreach (var f in Directory.EnumerateFiles("src", "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+    foreach (var f in EnumerateInputFiles("src", "*.cs"))
     {
-        var rel = f.Replace('\\', '/');
-        if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
-        if (File.ReadAllText(f).Contains('\t')) hits.Add(rel);
+        if (File.ReadAllText(f).Contains('\t')) hits.Add(f);
     }
     return hits;
 }
 
-static List<string> LongLines(string root, bool excludeSourceGen, bool excludeAotTest, int max)
+List<string> LongLines(string root, bool excludeSourceGen, bool excludeAotTest, int max)
 {
     var hits = new List<string>();
-    foreach (var f in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+    foreach (var f in EnumerateInputFiles(root, "*.cs"))
     {
         var rel = f.Replace('\\', '/');
-        if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
         if (excludeSourceGen && rel.Contains("PalORM.SourceGen/")) continue;
         if (excludeAotTest && rel.Contains("PalORM.AotTest")) continue;
         var i = 0;
@@ -331,30 +379,25 @@ static List<string> LongLines(string root, bool excludeSourceGen, bool excludeAo
     return [.. hits.Take(max)];
 }
 
-static IEnumerable<string> EnumerateCs(string root)
+IEnumerable<string> EnumerateCs(string root)
 {
-    foreach (var f in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
-    {
-        var rel = f.Replace('\\', '/');
-        if (rel.Contains("obj/") || rel.Contains("bin/")) continue;
-        yield return rel;
-    }
+    return EnumerateInputFiles(root, "*.cs");
 }
 
-static int CountTestMarkers(string dir)
+int CountTestMarkers(string dir)
 {
     var total = 0;
     foreach (var f in EnumerateCs(dir)) total += File.ReadLines(f).Count(l => l.Contains("[Test]"));
     return total;
 }
 
-static string ExtractFirst(string content, string pattern)
+string ExtractFirst(string content, string pattern)
 {
     var m = Regex2(pattern).Match(content);
     return m.Success ? m.Groups[1].Value.Trim() : "";
 }
 
-static IEnumerable<string> DistinctVersions(string glob, string pattern)
+IEnumerable<string> DistinctVersions(string glob, string pattern)
 {
     // glob 支持 src/*/*.csproj 与单文件两种形态（与 .sh 的 grep 目标集合对齐）
     var files = new List<string>();
@@ -362,13 +405,19 @@ static IEnumerable<string> DistinctVersions(string glob, string pattern)
     {
         var parts = glob.Split('/');
         var root = parts[0];
-        foreach (var mid in Directory.Exists(root) ? Directory.GetDirectories(root) : [])
+        var fileNamePattern = parts[^1];
+        foreach (var candidate in EnumerateInputFiles(root, fileNamePattern))
         {
-            var candidate = Path.Combine(mid, parts[^1]);
-            if (File.Exists(candidate)) files.Add(candidate);
+            // 只保留 root/<单层目录>/<文件名> 形态（与 src/*/*.csproj 对齐）
+            string rest = candidate[(root.Length + 1)..];
+            if (rest.Count(static c => c == '/') == 1)
+                files.Add(candidate);
         }
     }
-    else if (File.Exists(glob)) files.Add(glob);
+    else if (File.Exists(glob))
+    {
+        files.Add(glob);
+    }
     var versions = new SortedSet<string>(StringComparer.Ordinal);
     foreach (var f in files)
     {
@@ -380,7 +429,7 @@ static IEnumerable<string> DistinctVersions(string glob, string pattern)
     return versions;
 }
 
-static System.Text.RegularExpressions.Regex Regex2(string pattern)
+System.Text.RegularExpressions.Regex Regex2(string pattern)
 {
     return new(pattern, RegexOptions.Compiled);
 }
@@ -396,8 +445,9 @@ static string RunCapture(string fileName, string arguments)
         StandardErrorEncoding = Encoding.UTF8,
     };
     using var p = Process.Start(psi)!;
+    Task<string> stderrDrain = p.StandardError.ReadToEndAsync();
     var output = p.StandardOutput.ReadToEnd();
-    p.StandardError.ReadToEnd();
+    _ = stderrDrain.GetAwaiter().GetResult();
     p.WaitForExit();
     return output;
 }

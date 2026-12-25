@@ -43,7 +43,8 @@ runs:
 
               rm -rf "$feed" "$prewarm"
               mkdir -p "$feed" "$prewarm"
-              gh release download "v$version" --repo "$GITHUB_REPOSITORY" \
+              # Crest fork validates against upstream PalORM.* releases, not fork tags.
+              gh release download "v$version" --repo "yuebo119/PalORM" \
                   --pattern '*.nupkg' --dir "$feed_native"
 
               # 预热项目只声明 PackageDownload：独立于仓库 NuGet.Config 的 source mapping

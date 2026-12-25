@@ -150,7 +150,10 @@ public sealed class ManagedSessionPostgreSqlFaultTests
             await setup.ExecuteAsync(
                 $"DROP TRIGGER IF EXISTS trg_managed_slow_commit ON managed_unknown_rows");
             await setup.ExecuteAsync(
-                $"CREATE CONSTRAINT TRIGGER trg_managed_slow_commit AFTER INSERT ON managed_unknown_rows DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION managed_slow_commit()");
+                $"""
+                CREATE CONSTRAINT TRIGGER trg_managed_slow_commit AFTER INSERT ON managed_unknown_rows
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION managed_slow_commit()
+                """);
         }
 
         try

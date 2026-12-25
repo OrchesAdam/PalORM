@@ -61,6 +61,10 @@ internal sealed class AotPgSummary
     public string Name { get; set; } = "";
 }
 
+// 7.9.0：构造器投影 + 按列名映射 + SqlAny 的 AOT 载体
+[Projection]
+internal sealed record AotPgCtorRow(long Id, string Name);
+
 internal static class Program
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Globalization", "CA1303",
@@ -106,6 +110,7 @@ internal static class Program
 
             // R1（v6.0）：[Projection] DTO 物化（AOT 全链）
             await VerifyProjectionAsync(db, inserted.Id).ConfigureAwait(false);
+            await VerifyNativeSqlEnhancementsAsync(options, inserted.Id).ConfigureAwait(false);
 
             first.Name = "AOT PG updated";
             if (await db.UpdateAsync(first).ConfigureAwait(false) != 1 || first.Version != 1)
@@ -170,6 +175,7 @@ internal static class Program
             // 原生实跑（生成物新增 AOT 面：泛型 new T[]、委托、类型表）。
             await VerifyUnnestArrayFormsAsync(db).ConfigureAwait(false);
 
+            await VerifySaveGetByKeyManyPipelineRetryAsync(db).ConfigureAwait(false);
             await VerifyPessimisticLocksAsync(db).ConfigureAwait(false);
 
             // P1（OrchesAdam/CrestCreates#197）：受管会话在原生二进制下的借入/守卫/结算
@@ -189,6 +195,37 @@ internal static class Program
         }
 
         Console.WriteLine("PalORM AOT PG verification PASSED");
+    }
+
+    /// <summary>T05（2026-12-12 测试盲区 5）：四个此前零调用的 AOT 入口
+    /// （SaveAsync / GetByKeyManyAsync / CreatePipeline / WithTransactionRetry）在原生 PG
+    /// 二进制里各执行一次。</summary>
+    private static async Task VerifySaveGetByKeyManyPipelineRetryAsync(
+        DataSession<PostgreSqlProvider> db)
+    {
+        AotPgBulkEntity saved = await db.SaveAsync(new AotPgBulkEntity
+        {
+            Id = "aot-save", Name = "aot-save"
+        }).ConfigureAwait(false);
+        if (saved.Id != "aot-save")
+            throw new InvalidOperationException("PostgreSQL AOT SaveAsync failed");
+
+        List<AotPgBulkEntity> many = await db.GetByKeyManyAsync<AotPgBulkEntity>(["aot-save"])
+            .ConfigureAwait(false);
+        if (many.Count != 1)
+            throw new InvalidOperationException("PostgreSQL AOT GetByKeyManyAsync failed");
+
+        using QueryPipeline<PostgreSqlProvider> pipeline = db.CreatePipeline();
+        _ = pipeline.Query(db.From<AotPgBulkEntity>());
+        await pipeline.ExecuteAsync().ConfigureAwait(false);
+
+        await db.WithTransactionRetry(async token =>
+        {
+            _ = await db.InsertAsync(new AotPgBulkEntity
+            {
+                Id = "aot-retry", Name = "aot-retry"
+            }, token).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>UNNEST 阶段 B（2026-10-02）：批量 UPDATE / Merge 的数组形态在 NativeAOT 下的
@@ -504,5 +541,20 @@ internal static class Program
             .ConfigureAwait(false);
         if (summaries.Count != 1 || summaries[0].Id != id || summaries[0].Name != "AOT PG works!")
             throw new InvalidOperationException("PostgreSQL [Projection] materialization failed");
+    }
+
+    /// <summary>7.9.0：按列名映射 + 构造器投影 + SqlAny 的 AOT 全链冒烟。</summary>
+    private static async Task VerifyNativeSqlEnhancementsAsync(DbOptions options, long id)
+    {
+        DataSession<PostgreSqlProvider> session = await DataSession<PostgreSqlProvider>.CreateAsync(
+            options with { MapQueryColumnsByName = true }).ConfigureAwait(false);
+        await using (session.ConfigureAwait(false))
+        {
+            System.Collections.Generic.List<AotPgCtorRow> rows = await session.QueryAsync<AotPgCtorRow>(
+                    $"SELECT name AS \"Name\", \"Id\" FROM aot_pg_test WHERE \"Id\" = ANY({SqlAny.Of(new long[] { id })})")
+                .ConfigureAwait(false);
+            if (rows.Count != 1 || rows[0].Id != id || rows[0].Name != "AOT PG works!")
+                throw new InvalidOperationException("PostgreSQL by-name/constructor projection failed");
+        }
     }
 }
