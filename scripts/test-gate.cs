@@ -279,8 +279,8 @@ foreach (var csproj in TrackedFiles("src").Where(static f => f.EndsWith(".csproj
 }
 foreach (var (doc, pattern) in new[]
 {
-    ("README.md", """Include="PalORM\.[A-Za-z]+" Version="([0-9.]+)"""),
-    ("test/PalORM.PackageConsumer.Aot/PalORM.PackageConsumer.Aot.csproj", """Include="PalORM\.[A-Za-z]+" Version="([0-9.]+)"""),
+    ("README.md", """Include="(?:CrestCreates\.)?PalORM\.[A-Za-z]+" Version="([^"]+)"""),
+    ("test/PalORM.PackageConsumer.Aot/PalORM.PackageConsumer.Aot.csproj", """Include="(?:CrestCreates\.)?PalORM\.[A-Za-z]+" Version="([^"]+)"""),
 })
 {
     if (!File.Exists(doc)) continue;
